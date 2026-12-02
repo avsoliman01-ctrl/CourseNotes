@@ -237,3 +237,30 @@ enum StrokeStyling {
         return UIColor(red: r + (1 - r) * mix, green: g + (1 - g) * mix, blue: b + (1 - b) * mix, alpha: 1)
     }
 }
+
+/// PencilKit draws strokes in order, so a highlight drawn over writing tints it. Strokes are kept
+/// in three layers instead: fills at the bottom, highlighter ink above them, and all other ink on
+/// top, each layer in the order it was drawn.
+enum StrokeLayering {
+    static func isHighlight(_ stroke: PKStroke) -> Bool {
+        stroke.ink.inkType == .marker
+    }
+
+    private static func layer(of stroke: PKStroke) -> Int {
+        if isHighlight(stroke) { return 1 }
+        return StrokeStyling.isFill(stroke) ? 0 : 2
+    }
+
+    /// The strokes in layer order, with `newIndex[i]` giving where stroke `i` moved to.
+    /// Nil when they are already in order.
+    static func layered(_ strokes: [PKStroke]) -> (strokes: [PKStroke], newIndex: [Int])? {
+        let layers = strokes.map(layer(of:))
+        guard zip(layers, layers.dropFirst()).contains(where: { $0 > $1 }) else { return nil }
+        let order = strokes.indices.sorted { (layers[$0], $0) < (layers[$1], $1) }
+        var newIndex = Array(repeating: 0, count: strokes.count)
+        for (position, oldIndex) in order.enumerated() {
+            newIndex[oldIndex] = position
+        }
+        return (order.map { strokes[$0] }, newIndex)
+    }
+}

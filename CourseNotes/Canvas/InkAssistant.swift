@@ -58,6 +58,8 @@ final class StrokeObserverGestureRecognizer: UIGestureRecognizer {
 ///   that shape. Anything uncertain is left exactly as drawn.
 /// - **Handwriting smoothing.** When the pencil pauses, strokes written since the last pause are
 ///   gently smoothed (see `StrokeSmoother`).
+/// - **Highlights beneath writing.** A new highlighter stroke is moved under all other ink as soon
+///   as it is drawn (see `StrokeLayering`), so it never changes the color of the text it covers.
 ///
 /// Both edits are applied only while no stroke is in progress and each is its own undo step, so
 /// Undo first restores what was actually drawn.
@@ -102,6 +104,8 @@ final class InkAssistant: NSObject, UIGestureRecognizerDelegate {
 
     private var unsmoothedIndices: [Int] = []
     private var smoothingWork: DispatchWorkItem?
+    /// A new highlight is waiting to be moved beneath the writing.
+    private var needsLayering = false
 
     init(canvasView: PKCanvasView, overlayLayer: CALayer) {
         self.canvasView = canvasView
@@ -136,15 +140,27 @@ final class InkAssistant: NSObject, UIGestureRecognizerDelegate {
             pendingShape = nil
             return
         }
+        if let strokes = canvasView?.drawing.strokes, index < strokes.count,
+           StrokeLayering.isHighlight(strokes[index]) {
+            needsLayering = true
+        }
         if let shape = pendingShape {
             pendingShape = nil
             pendingShapeExpiry?.cancel()
             // Next run-loop turn: outside PencilKit's callback and in its own undo group,
             // so one Undo reverts the correction and reveals the stroke as drawn.
+            // A corrected highlight is moved beneath the writing in the same step.
             DispatchQueue.main.async { [weak self] in
                 self?.replaceStroke(at: index, with: shape)
             }
             return
+        }
+        if needsLayering {
+            // Right after PencilKit's callback, before the next frame, so the highlight
+            // never visibly covers the writing.
+            DispatchQueue.main.async { [weak self] in
+                self?.layerHighlights()
+            }
         }
         guard processesNewStrokes else { return }
         unsmoothedIndices.append(index)
@@ -155,6 +171,8 @@ final class InkAssistant: NSObject, UIGestureRecognizerDelegate {
     func resetPending() {
         unsmoothedIndices = []
         smoothingWork?.cancel()
+        // Never reorder in response to undo or redo: a new undo step would clear the redo stack.
+        needsLayering = false
         pendingShape = nil
         pendingShapeExpiry?.cancel()
         hidePreview()
@@ -162,8 +180,10 @@ final class InkAssistant: NSObject, UIGestureRecognizerDelegate {
 
     // MARK: Hold detection
 
+    /// Watches every inking touch, even with shape hold and smoothing off: knowing when a stroke was
+    /// just written is what tells a new highlight apart from one brought back by Redo.
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        guard isInkingToolActive, isShapeHoldEnabled || processesNewStrokes else { return false }
+        guard isInkingToolActive else { return false }
         return touch.type == .pencil || (allowsFingerInput && touch.type == .direct)
     }
 
@@ -303,7 +323,29 @@ final class InkAssistant: NSObject, UIGestureRecognizerDelegate {
         guard index < strokes.count else { return }
         let clean = ShapeStrokeBuilder.stroke(for: shape, replacing: strokes[index])
         strokes[index] = StrokeStyling.styled(clean, as: lineStyle) ?? clean
+        if needsLayering, let layered = StrokeLayering.layered(strokes) {
+            strokes = layered.strokes
+            remapPendingIndices(layered.newIndex)
+        }
+        needsLayering = false
         commit(PKDrawing(strokes: strokes), from: drawing, actionName: "Shape Correction")
+    }
+
+    /// Moves new highlighter ink beneath the writing, so highlighting never changes the color of
+    /// the text underneath. Runs only after a new stroke, never in response to undo or redo.
+    private func layerHighlights() {
+        // If the next stroke has already started, the next stroke's callback tries again.
+        guard needsLayering, let canvasView, !isTouchDown else { return }
+        needsLayering = false
+        let drawing = canvasView.drawing
+        guard let layered = StrokeLayering.layered(drawing.strokes) else { return }
+        remapPendingIndices(layered.newIndex)
+        commit(PKDrawing(strokes: layered.strokes), from: drawing, actionName: "Highlight")
+    }
+
+    /// Strokes waiting to be smoothed keep their place in line after a reorder.
+    private func remapPendingIndices(_ newIndex: [Int]) {
+        unsmoothedIndices = unsmoothedIndices.compactMap { $0 < newIndex.count ? newIndex[$0] : nil }
     }
 
     /// Whether new strokes need work at the next pause (smoothing and/or a dashed or dotted style).

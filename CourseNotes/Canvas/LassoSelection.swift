@@ -351,6 +351,11 @@ final class LassoSelectionController: NSObject, UIGestureRecognizerDelegate {
             copies.append(strokes.count)
             strokes.append(copy)
         }
+        // Copies of highlights go beneath the writing, like newly drawn ones.
+        if let layered = StrokeLayering.layered(strokes) {
+            strokes = layered.strokes
+            copies = copies.map { layered.newIndex[$0] }
+        }
         commit(PKDrawing(strokes: strokes), from: drawing, actionName: "Duplicate Selection")
         select(copies)
     }

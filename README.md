@@ -10,6 +10,7 @@ hover, barrel roll and Pencil haptics.
   "Created" date filter and sort options. Grid and list layouts.
 - **Canvas**: full-width `PKCanvasView` with pinch-zoom, a floating tool palette (pen, fountain pen,
   pencil, highlighter, monoline, object and pixel eraser, lasso), colors, stroke width, ruler and undo/redo.
+  Highlights always sit beneath your writing, so highlighting text never changes its color.
 - **Paper templates**: Blank, Graph Paper, College Ruled and Dot Grid. They scroll and zoom with the ink.
 - **Apple Pencil Pro**:
   - Double-tap toggles the eraser.
