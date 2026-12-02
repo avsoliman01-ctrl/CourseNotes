@@ -26,6 +26,8 @@ final class CanvasContainerView: UIView {
     private(set) var selection: LassoSelectionController!
     /// Hold-to-correct shapes and handwriting smoothing.
     private(set) var assistant: InkAssistant!
+    /// Formatted code boxes, drawn between the paper and the ink.
+    private(set) var codeLayer: CodeBlockLayer!
 
     var template: PaperTemplate = .blank {
         didSet {
@@ -58,11 +60,25 @@ final class CanvasContainerView: UIView {
         canvasView.showsHorizontalScrollIndicator = false
 
         addSubview(paperView)
+        codeLayer = CodeBlockLayer(canvasView: canvasView, hostView: self)
+        codeLayer.appearance = paperAppearance
+        addSubview(codeLayer.view)
         addSubview(canvasView)
         selection = LassoSelectionController(canvasView: canvasView, hostView: self)
         addSubview(selection.overlay)
         assistant = InkAssistant(canvasView: canvasView, overlayLayer: selection.overlay.layer)
         addSubview(reticleView)
+
+        // A tap on a code box selects the box, and a drag on the selected box moves it;
+        // the lasso leaves those touches alone.
+        selection.excludesTouch = { [weak self] point, isTap in
+            guard let layer = self?.codeLayer else { return false }
+            return isTap ? layer.block(atHostPoint: point) != nil : layer.isOnSelectedBlock(hostPoint: point)
+        }
+        codeLayer.willReplaceDrawing = { [weak self] in
+            self?.selection.clearSelection()
+            self?.assistant.resetPending()
+        }
     }
 
     @available(*, unavailable)
@@ -75,11 +91,13 @@ final class CanvasContainerView: UIView {
         overrideUserInterfaceStyle = paperAppearance.interfaceStyle
         backgroundColor = paperAppearance.colors.paper
         paperView.colors = paperAppearance.colors
+        codeLayer?.appearance = paperAppearance
     }
 
     override func layoutSubviews() {
         super.layoutSubviews()
         paperView.frame = bounds
+        codeLayer.view.frame = bounds
         canvasView.frame = bounds
         selection.overlay.frame = bounds
         reticleView.frame = bounds
@@ -97,7 +115,7 @@ final class CanvasContainerView: UIView {
     func updateContentSize() {
         let zoom = canvasView.zoomScale
         let inkBounds = canvasView.drawing.bounds
-        let inkBottom = inkBounds.isNull ? 0 : inkBounds.maxY
+        let inkBottom = max(inkBounds.isNull ? 0 : inkBounds.maxY, codeLayer.contentBottom)
         let inkedPages = Int((inkBottom / CanvasMetrics.pageHeight).rounded(.up))
         allocatedPages = min(CanvasMetrics.maximumPages,
                              max(allocatedPages, CanvasMetrics.minimumPages, inkedPages + CanvasMetrics.blankPagesBelowInk))
@@ -126,6 +144,7 @@ final class CanvasContainerView: UIView {
         paperView.update(contentOffset: canvasView.contentOffset, zoomScale: canvasView.zoomScale)
         reticleView.zoomScale = canvasView.zoomScale
         selection.refreshOverlay()
+        codeLayer.refreshLayout()
     }
 
     func zoomToFitWidth(animated: Bool) {

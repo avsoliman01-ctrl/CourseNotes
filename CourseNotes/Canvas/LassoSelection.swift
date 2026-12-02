@@ -53,6 +53,9 @@ final class LassoSelectionController: NSObject, UIGestureRecognizerDelegate {
     var onCommit: (() -> Void)?
     /// When true, a single finger may lasso too (two fingers still scroll).
     var allowsFingerInput = false
+    /// Touches (host-view coordinates) that belong to something else, such as code boxes.
+    /// The flag is true for the tap recognizer and false for the lasso/drag recognizer.
+    var excludesTouch: ((CGPoint, Bool) -> Bool)?
 
     /// True while selected strokes are temporarily lifted off the canvas during a drag.
     /// The canvas delegate must ignore drawing changes while this is set, so a half-finished
@@ -380,6 +383,56 @@ final class LassoSelectionController: NSObject, UIGestureRecognizerDelegate {
         }
     }
 
+    /// The selected handwriting for code recognition: an image plus each stroke's points, so
+    /// braces can be recognized from their shape. Fills are left out.
+    func codeInk(scale: CGFloat = 3) -> CodeInk? {
+        guard hasSelection, let drawing = canvasView?.drawing else { return nil }
+        let strokes = selectedIndices
+            .filter { $0 < drawing.strokes.count && !StrokeStyling.isFill(drawing.strokes[$0]) }
+            .map { drawing.strokes[$0] }
+        guard !strokes.isEmpty else { return nil }
+        let inkBounds = strokes.reduce(CGRect.null) { $0.union($1.renderBounds) }
+        let rect = inkBounds.insetBy(dx: -24, dy: -24)
+        guard rect.width > 0, rect.height > 0 else { return nil }
+
+        // Black on white whatever the ink color, which is what the recognizer reads best.
+        let black = strokes.map { stroke -> PKStroke in
+            var copy = stroke
+            copy.ink = PKInk(stroke.ink.inkType == .marker ? .pen : stroke.ink.inkType, color: .black)
+            return copy
+        }
+        var ink = UIImage()
+        UITraitCollection(userInterfaceStyle: .light).performAsCurrent {
+            ink = PKDrawing(strokes: black).image(from: rect, scale: scale)
+        }
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = scale
+        format.opaque = true
+        let image = UIGraphicsImageRenderer(size: rect.size, format: format).image { context in
+            UIColor.white.setFill()
+            context.fill(CGRect(origin: .zero, size: rect.size))
+            ink.draw(in: CGRect(origin: .zero, size: rect.size))
+        }
+        let points = strokes.map { stroke in
+            stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
+        }
+        return CodeInk(image: image, imageRect: rect, strokes: points, bounds: inkBounds)
+    }
+
+    /// Removes the selected strokes as part of a larger edit (the caller registers the undo step).
+    /// Returns the drawing before and after.
+    func removeSelectionForReplacement() -> (old: PKDrawing, new: PKDrawing)? {
+        guard hasSelection, let canvasView else { return nil }
+        cancelLift()
+        let drawing = canvasView.drawing
+        let doomed = Set(selectedIndices)
+        let remaining = drawing.strokes.enumerated().filter { !doomed.contains($0.offset) }.map(\.element)
+        selectedIndices = []
+        refreshOverlay()
+        onSelectionChange?(0)
+        return (drawing, PKDrawing(strokes: remaining))
+    }
+
     /// Writes `newDrawing` to the canvas and registers an undo step that restores `oldDrawing`.
     private func commit(_ newDrawing: PKDrawing, from oldDrawing: PKDrawing, actionName: String,
                         registersUndo: Bool = true) {
@@ -404,7 +457,11 @@ final class LassoSelectionController: NSObject, UIGestureRecognizerDelegate {
     // MARK: Gestures
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touch.type == .pencil || (allowsFingerInput && touch.type == .direct)
+        guard touch.type == .pencil || (allowsFingerInput && touch.type == .direct) else { return false }
+        if let hostView, excludesTouch?(touch.location(in: hostView), gestureRecognizer === tapRecognizer) == true {
+            return false
+        }
+        return true
     }
 
     /// The canvas must not scroll with the same touch that is drawing a lasso or dragging a handle.

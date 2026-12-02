@@ -6,6 +6,8 @@ import Vision
 /// or drag its handles).
 struct SelectionToolbarView: View {
     let controller: CanvasController
+    /// Turns the selected handwriting into a code box (shown when Code Notes is on).
+    var onMakeCode: (() -> Void)?
 
     /// What a color tap changes: the strokes themselves, or the inside of closed shapes.
     private enum ColorTarget: Hashable {
@@ -14,6 +16,7 @@ struct SelectionToolbarView: View {
 
     @Environment(ApplePencilManager.self) private var pencil
     @Environment(\.paperAppearance) private var paperAppearance
+    @AppStorage(AppStorageKey.codeNotesEnabled) private var codeNotesEnabled = true
     @State private var target: ColorTarget = .ink
     @State private var fillStyle: FillStyle = .solid
     @State private var customColor = Color.blue
@@ -124,6 +127,9 @@ struct SelectionToolbarView: View {
                 if let image = controller.selectionImage() {
                     recognition = RecognitionRequest(image: image)
                 }
+            }
+            if codeNotesEnabled, let onMakeCode {
+                barButton("Convert to Code", systemImage: "curlybraces", action: onMakeCode)
             }
             barButton("Delete", systemImage: "trash", role: .destructive) {
                 controller.deleteSelection()

@@ -78,6 +78,7 @@ struct NoteFilter: Equatable {
 ///
 ///     Documents/CourseNotes Library/library.json      metadata (semesters, courses, modules, notes)
 ///     Documents/CourseNotes Library/Drawings/<id>.drawing   PKDrawing.dataRepresentation()
+///     Documents/CourseNotes Library/Drawings/<id>.code.json code boxes (only when a note has any)
 ///     Library/Caches/Thumbnails/<id>.png               regenerable previews
 ///
 /// `Documents` is exposed in the Files app (UIFileSharingEnabled), so the library can be backed up
@@ -97,6 +98,7 @@ struct LibraryStorage {
     var drawingsURL: URL { rootURL.appending(path: "Drawings", directoryHint: .isDirectory) }
 
     func drawingURL(for id: UUID) -> URL { drawingsURL.appending(path: "\(id.uuidString).drawing") }
+    func codeBlocksURL(for id: UUID) -> URL { drawingsURL.appending(path: "\(id.uuidString).code.json") }
     func thumbnailURL(for id: UUID) -> URL { thumbnailsURL.appending(path: "\(id.uuidString).png") }
 
     func prepareDirectories() throws {
@@ -390,10 +392,14 @@ final class CourseDataManager {
         copy.modifiedAt = .now
         notes.append(copy)
 
-        let source = storage.drawingURL(for: original.id)
-        let destination = storage.drawingURL(for: copy.id)
+        let copies = [
+            (storage.drawingURL(for: original.id), storage.drawingURL(for: copy.id)),
+            (storage.codeBlocksURL(for: original.id), storage.codeBlocksURL(for: copy.id))
+        ]
         ioQueue.async {
-            try? FileManager.default.copyItem(at: source, to: destination)
+            for (source, destination) in copies {
+                try? FileManager.default.copyItem(at: source, to: destination)
+            }
         }
         scheduleSave()
         return copy
@@ -437,6 +443,7 @@ final class CourseDataManager {
         let data = drawing.dataRepresentation()
         let template = note.template
         let drawingURL = storage.drawingURL(for: noteID)
+        let codeURL = storage.codeBlocksURL(for: noteID)
         let thumbnailURL = storage.thumbnailURL(for: noteID)
 
         ioQueue.async { [weak self] in
@@ -446,7 +453,8 @@ final class CourseDataManager {
             } catch {
                 writeError = error
             }
-            let thumbnail = NoteRenderer.thumbnail(for: drawing, template: template)
+            let thumbnail = NoteRenderer.thumbnail(for: drawing, template: template,
+                                                   codeBlocks: Self.readCodeBlocks(at: codeURL))
             try? thumbnail.pngData()?.write(to: thumbnailURL, options: .atomic)
 
             Task { @MainActor in
@@ -461,10 +469,79 @@ final class CourseDataManager {
         }
     }
 
+    // MARK: Code boxes
+
+    /// Loads a note's code boxes, ordered after any pending save like the ink.
+    func loadCodeBlocks(for noteID: UUID) async -> [CodeBlock] {
+        let url = storage.codeBlocksURL(for: noteID)
+        return await withCheckedContinuation { continuation in
+            ioQueue.async {
+                continuation.resume(returning: Self.readCodeBlocks(at: url))
+            }
+        }
+    }
+
+    /// Writes a note's code boxes (removing the file when there are none). `refreshThumbnail`
+    /// re-renders the preview from the saved ink, for edits that only touched code boxes.
+    func saveCodeBlocks(_ blocks: [CodeBlock], for noteID: UUID, refreshThumbnail: Bool) {
+        guard let note = self.note(id: noteID) else { return }
+        let url = storage.codeBlocksURL(for: noteID)
+        let drawingURL = storage.drawingURL(for: noteID)
+        let thumbnailURL = storage.thumbnailURL(for: noteID)
+        let template = note.template
+        let data = blocks.isEmpty ? nil : try? Self.makeEncoder().encode(CodeBlocksFile(blocks: blocks))
+
+        ioQueue.async { [weak self] in
+            var writeError: Error?
+            do {
+                if let data {
+                    try data.write(to: url, options: .atomic)
+                } else if FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) {
+                    try FileManager.default.removeItem(at: url)
+                }
+            } catch {
+                writeError = error
+            }
+            var thumbnail: UIImage?
+            if refreshThumbnail {
+                let drawing = (try? Self.readDrawing(at: drawingURL).get()) ?? PKDrawing()
+                let rendered = NoteRenderer.thumbnail(for: drawing, template: template, codeBlocks: blocks)
+                try? rendered.pngData()?.write(to: thumbnailURL, options: .atomic)
+                thumbnail = rendered
+            }
+
+            Task { @MainActor in
+                guard let self else { return }
+                if let writeError {
+                    self.report(writeError, while: "save the code boxes in “\(note.title)”")
+                    return
+                }
+                if let thumbnail {
+                    self.thumbnailCache.setObject(thumbnail, forKey: noteID as NSUUID)
+                }
+                self.mutateNote(noteID) { _ in }
+            }
+        }
+    }
+
+    /// A missing or unreadable file means no code boxes; an unreadable one is kept aside.
+    nonisolated private static func readCodeBlocks(at url: URL) -> [CodeBlock] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        do {
+            return try makeDecoder().decode(CodeBlocksFile.self, from: data).blocks
+        } catch {
+            let quarantine = url.appendingPathExtension("unreadable")
+            try? FileManager.default.removeItem(at: quarantine)
+            try? FileManager.default.moveItem(at: url, to: quarantine)
+            return []
+        }
+    }
+
     /// Cached thumbnail, rendered in the background on first request.
     func thumbnail(for note: NoteDocument) async -> UIImage {
         if let cached = thumbnailCache.object(forKey: note.id as NSUUID) { return cached }
         let drawingURL = storage.drawingURL(for: note.id)
+        let codeURL = storage.codeBlocksURL(for: note.id)
         let thumbnailURL = storage.thumbnailURL(for: note.id)
         let template = note.template
 
@@ -475,7 +552,8 @@ final class CourseDataManager {
                     return
                 }
                 let drawing = (try? Self.readDrawing(at: drawingURL).get()) ?? PKDrawing()
-                let rendered = NoteRenderer.thumbnail(for: drawing, template: template)
+                let rendered = NoteRenderer.thumbnail(for: drawing, template: template,
+                                                      codeBlocks: Self.readCodeBlocks(at: codeURL))
                 try? rendered.pngData()?.write(to: thumbnailURL, options: .atomic)
                 continuation.resume(returning: rendered)
             }
@@ -507,7 +585,9 @@ final class CourseDataManager {
     private func deleteFiles(for noteIDs: [UUID]) {
         guard !noteIDs.isEmpty else { return }
         noteIDs.forEach { thumbnailCache.removeObject(forKey: $0 as NSUUID) }
-        let urls = noteIDs.flatMap { [storage.drawingURL(for: $0), storage.thumbnailURL(for: $0)] }
+        let urls = noteIDs.flatMap {
+            [storage.drawingURL(for: $0), storage.codeBlocksURL(for: $0), storage.thumbnailURL(for: $0)]
+        }
         ioQueue.async {
             urls.forEach { try? FileManager.default.removeItem(at: $0) }
         }
@@ -651,14 +731,14 @@ final class CourseDataManager {
         lastErrorMessage = "Couldn't \(action). \(error.localizedDescription)"
     }
 
-    private static func makeEncoder() -> JSONEncoder {
+    nonisolated private static func makeEncoder() -> JSONEncoder {
         let encoder = JSONEncoder()
         encoder.dateEncodingStrategy = .iso8601
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         return encoder
     }
 
-    private static func makeDecoder() -> JSONDecoder {
+    nonisolated private static func makeDecoder() -> JSONDecoder {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .iso8601
         return decoder

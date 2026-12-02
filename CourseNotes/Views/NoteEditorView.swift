@@ -7,11 +7,13 @@ import SwiftUI
 final class NoteEditorViewModel {
     let noteID: UUID
     private(set) var initialDrawing: PKDrawing?
+    private(set) var initialCodeBlocks: [CodeBlock] = []
     private(set) var isExporting = false
     var shareItem: ShareItem?
 
     private let data: CourseDataManager
     @ObservationIgnored private var pendingDrawing: PKDrawing?
+    @ObservationIgnored private var latestCodeBlocks: [CodeBlock]?
     @ObservationIgnored private var autosaveTask: Task<Void, Never>?
 
     init(noteID: UUID, data: CourseDataManager) {
@@ -21,7 +23,16 @@ final class NoteEditorViewModel {
 
     func load() async {
         guard initialDrawing == nil else { return }
+        // Code boxes first: the canvas appears as soon as the ink is set.
+        initialCodeBlocks = await data.loadCodeBlocks(for: noteID)
         initialDrawing = await data.loadDrawing(for: noteID)
+    }
+
+    /// Code boxes are saved right away; edits to them are occasional, unlike ink.
+    func codeBlocksChanged(_ blocks: [CodeBlock]) {
+        latestCodeBlocks = blocks
+        // Ink waiting to autosave redraws the thumbnail (with these boxes) when it is written.
+        data.saveCodeBlocks(blocks, for: noteID, refreshThumbnail: pendingDrawing == nil)
     }
 
     /// Called after every change; writes 1.5 s after the user stops drawing.
@@ -44,17 +55,19 @@ final class NoteEditorViewModel {
         data.saveDrawing(drawing, for: noteID)
     }
 
-    func exportPDF(currentDrawing: PKDrawing?, appearance: PaperAppearance) async {
+    func exportPDF(currentDrawing: PKDrawing?, codeBlocks: [CodeBlock]?, appearance: PaperAppearance) async {
         guard !isExporting, let note = data.note(id: noteID) else { return }
         isExporting = true
         defer { isExporting = false }
 
         let drawing = currentDrawing ?? pendingDrawing ?? initialDrawing ?? PKDrawing()
+        let blocks = codeBlocks ?? latestCodeBlocks ?? initialCodeBlocks
         let template = note.template
         let title = note.displayTitle
         do {
             let url = try await Task.detached(priority: .userInitiated) {
-                try NoteRenderer.pdf(for: drawing, template: template, title: title, appearance: appearance)
+                try NoteRenderer.pdf(for: drawing, template: template, title: title, appearance: appearance,
+                                     codeBlocks: blocks)
             }.value
             shareItem = ShareItem(url: url)
         } catch {
@@ -75,6 +88,7 @@ struct NoteEditorView: View {
     @State private var canvasController = CanvasController()
     @State private var showingDetails = false
     @State private var showingNewNote = false
+    @State private var codeRequest: CodeSheetRequest?
 
     /// Replaces this editor with another note (used after creating a note from here).
     private let openNote: (UUID) -> Void
@@ -112,10 +126,21 @@ struct NoteEditorView: View {
             FloatingPalette(controller: canvasController)
 
             if canvasController.selectionCount > 0 {
-                SelectionToolbarView(controller: canvasController)
-                    .frame(maxHeight: .infinity, alignment: .bottom)
-                    .padding(.bottom, 18)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                SelectionToolbarView(controller: canvasController) {
+                    if let ink = canvasController.codeInk() {
+                        codeRequest = CodeSheetRequest(source: .handwriting(ink))
+                    }
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+            } else if let block = canvasController.selectedCodeBlock {
+                CodeBlockToolbarView(controller: canvasController, block: block) {
+                    codeRequest = CodeSheetRequest(source: .block(block))
+                }
+                .frame(maxHeight: .infinity, alignment: .bottom)
+                .padding(.bottom, 18)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
             }
 
             if let toast = pencil.toast {
@@ -130,6 +155,7 @@ struct NoteEditorView: View {
         }
         .animation(.snappy(duration: 0.25), value: pencil.toast)
         .animation(.snappy(duration: 0.25), value: canvasController.selectionCount > 0)
+        .animation(.snappy(duration: 0.25), value: canvasController.selectedCodeBlock?.id)
         // Palettes and toasts show ink colors as they draw on this paper.
         .environment(\.paperAppearance, paperAppearance)
         .navigationTitle(titleBinding(for: note))
@@ -149,6 +175,17 @@ struct NoteEditorView: View {
         .sheet(item: $viewModel.shareItem) { item in
             ActivityView(activityItems: [item.url])
         }
+        .sheet(item: $codeRequest) { request in
+            CodeSheet(request: request, appearance: paperAppearance) { code, language, replacesHandwriting in
+                switch request.source {
+                case .handwriting:
+                    canvasController.insertCodeBlock(code: code, language: language,
+                                                     replacingSelection: replacesHandwriting)
+                case .block(let block):
+                    canvasController.updateCodeBlock(id: block.id, code: code, language: language)
+                }
+            }
+        }
     }
 
     @ViewBuilder
@@ -156,6 +193,7 @@ struct NoteEditorView: View {
         if let drawing = viewModel.initialDrawing {
             PencilCanvasView(
                 initialDrawing: drawing,
+                initialCodeBlocks: viewModel.initialCodeBlocks,
                 template: note.template,
                 tool: pencil.currentConfiguration,
                 drawingPolicy: pencil.preferences.fingerDrawing.drawingPolicy,
@@ -166,7 +204,8 @@ struct NoteEditorView: View {
                 paperAppearance: paperAppearance,
                 controller: canvasController,
                 pencil: pencil,
-                onDrawingChange: viewModel.drawingChanged
+                onDrawingChange: viewModel.drawingChanged,
+                onCodeBlocksChange: viewModel.codeBlocksChanged
             )
             .id(note.id)
             .ignoresSafeArea(.container, edges: .bottom)
@@ -244,12 +283,18 @@ struct NoteEditorView: View {
                 Menu {
                     // Export can differ from the screen: e.g. write on black, hand in white.
                     Button {
-                        Task { await viewModel.exportPDF(currentDrawing: canvasController.currentDrawing, appearance: .light) }
+                        Task {
+                            await viewModel.exportPDF(currentDrawing: canvasController.currentDrawing,
+                                                      codeBlocks: canvasController.codeBlocks, appearance: .light)
+                        }
                     } label: {
                         Label("Light (White Paper)", systemImage: "sun.max")
                     }
                     Button {
-                        Task { await viewModel.exportPDF(currentDrawing: canvasController.currentDrawing, appearance: .dark) }
+                        Task {
+                            await viewModel.exportPDF(currentDrawing: canvasController.currentDrawing,
+                                                      codeBlocks: canvasController.codeBlocks, appearance: .dark)
+                        }
                     } label: {
                         Label("Dark (Black Paper)", systemImage: "moon")
                     }

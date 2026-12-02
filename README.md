@@ -28,6 +28,10 @@ hover, barrel roll and Pencil haptics.
 - **Dark paper**: black pages with ink adapted to them. PDFs can still be exported on white paper.
 - **Fill and line styles**: fill closed shapes with a color; make lines solid, dashed or dotted.
 - **Your own toolbar colors**: add, replace, reorder or remove the quick-pick colors.
+- **Code Notes** (Settings toggle): lasso handwritten code and tap **{ }** to turn it into a formatted,
+  syntax-highlighted code box. Languages: C, C++, C#, Java, JavaScript, Python, Swift, Rust, Go, MATLAB,
+  AVR and ARM assembly, VHDL, Verilog, SystemVerilog and plain text. Braces are checked against
+  the shape of your strokes, so a `{` read as `E` or a dropped `}` is fixed.
 - **Storage**: `PKDrawing` binary data plus JSON metadata on disk. The library is visible in the
   Files app, and you can export a one-tap backup zip. Notes export as multi-page PDFs.
 
@@ -60,7 +64,13 @@ note_app/
     │   ├── InkAssistant.swift          Hold detection, shape preview, smoothing scheduling
     │   ├── ShapeRecognizer.swift       Geometric classifier: line, ellipse, polygon, polyline
     │   ├── StrokeProcessing.swift      Stroke smoothing and shape-to-ink conversion
-    │   └── StrokeStyling.swift         Dashed/dotted lines and shape fills (stroke masks)
+    │   ├── StrokeStyling.swift         Dashed/dotted lines and shape fills (stroke masks)
+    │   └── CodeBlockLayer.swift        Code boxes on the page: select, drag, undo
+    ├── Code/
+    │   ├── CodeLanguage.swift          Supported languages, keywords, comment and string rules
+    │   ├── CodeRecognizer.swift        Vision text recognition + stroke-shape brace detection
+    │   ├── CodeFormatter.swift         Lookalike fixes, brace repair, indentation per language
+    │   └── CodeBlock.swift             Code box model, syntax highlighting, shared renderer
     ├── Views/
     │   ├── SidebarView.swift           NavigationSplitView root + sidebar
     │   ├── DashboardView.swift         Course grid, module chips, searchable notes grid/list
@@ -71,6 +81,7 @@ note_app/
     │   ├── ToolPaletteView.swift       Tool palette contents (full, compact and vertical layouts)
     │   ├── FloatingPalette.swift       Draggable, pinnable, hideable palette container
     │   ├── SelectionToolbarView.swift  Lasso action bar + on-device text recognition
+    │   ├── CodeViews.swift             Code sheet (recognize, edit, preview) + code box bar
     │   ├── RadialPaletteView.swift     Squeeze palette + gesture toasts
     │   ├── SettingsView.swift          Pencil gestures, drawing, defaults, backup
     │   └── ActivityView.swift          Share sheet
@@ -271,6 +282,9 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 | Dashed or dotted lines | Tap the stroke-width dot on the toolbar and choose **Line Style**. New strokes and corrected shapes take the style when you pause. |
 | Restyle existing ink | Select it with the lasso, then use the dashed-square button in the selection bar: Solid, Dashed or Dotted. |
 | Fill a shape | Select a closed shape with the lasso (or tap its outline), switch the selection bar to **Fill**, and tap a color. The drop button offers **Solid** or **Light** fill and **Remove Fill**. Fills sit beneath all ink, so writing on top stays visible. |
+| Handwriting to code | Write code on the page, indenting blocks the way you would on a keyboard. Lasso it and tap **{ }** in the selection bar. Pick the language, check the text (it stays editable), then **Insert**. With **Replace Handwriting** on, the code box takes the handwriting's place; Undo brings the ink back. |
+| Work with a code box | Tap it with a finger (or the pencil while the lasso is active) to select it, then drag it to move it. The bar at the bottom changes the language, edits, copies or deletes it. Writing over a box annotates it. |
+| Turn Code Notes on or off | **Settings › Code Notes**, which also sets the default language and 2- or 4-space indentation. Turning it off only hides the **{ }** button. |
 
 ### Notes on the drawing-assistance features
 
@@ -283,8 +297,9 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
   stroke's path, pins stroke ends and sharp corners, and skips small marks such as dots and
   decimal points. It does not recognize, respell or restyle what you write.
 - **Text recognition reads; it does not replace.** Apple's Vision framework recognizes the selected
-  handwriting on the iPad so you can copy it. Notes store ink only, so there is no typed-text object
-  to put in its place. Vision is not reliable for mathematical notation.
+  handwriting on the iPad so you can copy it; the ink stays as it is. (Code is the exception: Code
+  Notes can put a typed code box in the handwriting's place.) Vision is not reliable for
+  mathematical notation.
 - **Apple's own Smart Script** (handwriting refinement in the Notes app) has no public API and
   cannot be enabled in third-party apps.
 
@@ -308,12 +323,28 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 - **Solid can't restore a dashed line that was also pixel-erased**, because the two masks are merged.
   Use Undo instead.
 
+### Notes on Code Notes
+
+- **How braces are fixed.** Vision reads code as if it were prose, so a handwritten `{` often comes
+  back as `E` and a lone `}` is often missing. Three things correct this: each stroke is compared
+  with the shape of a brace (a curly stroke with a point on one side replaces whatever Vision read
+  there, or is added back if Vision skipped it); `E` or `3` where a brace belongs (after `)`, before
+  `else`) is read as a brace; and blocks are rebuilt from your indentation, adding any `{` or `}`
+  that is still missing.
+- **Indent consistently.** Indentation is how the formatter tells where a block ends, for braces,
+  Python, `begin`/`end` and VHDL alike. Code written flush left can still be formatted, but missing
+  closing braces can only be placed at the end.
+- **Code boxes are stored next to the ink** in `Drawings/<note-id>.code.json`, so notes without code
+  are unchanged and older versions of the app simply ignore the boxes. They appear in thumbnails and
+  as real (selectable) text in exported PDFs.
+
 ## Data and backups
 
 ```
 On My iPad › CourseNotes › CourseNotes Library/
     library.json                metadata (semesters, courses, modules, notes, tags)
     Drawings/<note-id>.drawing  PKDrawing.dataRepresentation()
+    Drawings/<note-id>.code.json  code boxes (only for notes that have any)
 ```
 
 - Writes are atomic. If `library.json` can't be read, it is set aside, never overwritten.

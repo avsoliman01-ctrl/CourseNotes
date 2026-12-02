@@ -10,7 +10,8 @@ enum NoteRenderer {
 
     /// Paper + ink for the top of the page, matching what the canvas shows when first opened.
     /// Thumbnails are always light; the dashboard inverts them for display on dark paper.
-    static func thumbnail(for drawing: PKDrawing, template: PaperTemplate, size: CGSize = thumbnailSize) -> UIImage {
+    static func thumbnail(for drawing: PKDrawing, template: PaperTemplate, codeBlocks: [CodeBlock] = [],
+                          size: CGSize = thumbnailSize) -> UIImage {
         let scale = size.width / CanvasMetrics.pageWidth
         let contentRect = CGRect(x: 0, y: 0, width: CanvasMetrics.pageWidth, height: size.height / scale)
         let format = UIGraphicsImageRendererFormat()
@@ -29,16 +30,29 @@ enum NoteRenderer {
             cg.restoreGState()
 
             ink.draw(in: CGRect(origin: .zero, size: size))
+
+            if !codeBlocks.isEmpty {
+                cg.saveGState()
+                cg.scaleBy(x: scale, y: scale)
+                CodeBlockRenderer.drawBlocks(codeBlocks, in: contentRect, appearance: .light)
+                cg.restoreGState()
+            }
         }
+    }
+
+    /// Bottom edge of everything on the note: ink and code boxes.
+    static func contentBottom(of drawing: PKDrawing, codeBlocks: [CodeBlock]) -> CGFloat {
+        let inkBottom = drawing.bounds.isNull ? 0 : drawing.bounds.maxY
+        return codeBlocks.reduce(inkBottom) { max($0, CodeBlockRenderer.frame(of: $1).maxY) }
     }
 
     /// Writes the note as a multi-page PDF (US Letter proportions) to a temporary file,
     /// on white or black paper regardless of how the note is shown on screen.
     static func pdf(for drawing: PKDrawing, template: PaperTemplate, title: String,
-                    appearance: PaperAppearance = .light) throws -> URL {
+                    appearance: PaperAppearance = .light, codeBlocks: [CodeBlock] = []) throws -> URL {
         let pageSize = CGSize(width: CanvasMetrics.pageWidth, height: CanvasMetrics.pageHeight)
-        let inkBottom = drawing.bounds.isNull ? 0 : drawing.bounds.maxY
-        let pageCount = max(1, Int(ceil(inkBottom / pageSize.height)))
+        let bottom = contentBottom(of: drawing, codeBlocks: codeBlocks)
+        let pageCount = max(1, Int(ceil(bottom / pageSize.height)))
 
         let format = UIGraphicsPDFRendererFormat()
         format.documentInfo = [
@@ -67,6 +81,14 @@ enum NoteRenderer {
                     cg.restoreGState()
 
                     inkImage(drawing, in: pageRect, scale: 2, appearance: appearance).draw(in: CGRect(origin: .zero, size: pageSize))
+
+                    // Vector text, so code stays sharp and selectable in the PDF.
+                    if !codeBlocks.isEmpty {
+                        cg.saveGState()
+                        cg.translateBy(x: 0, y: -pageRect.minY)
+                        CodeBlockRenderer.drawBlocks(codeBlocks, in: pageRect, appearance: appearance)
+                        cg.restoreGState()
+                    }
                 }
             }
         }

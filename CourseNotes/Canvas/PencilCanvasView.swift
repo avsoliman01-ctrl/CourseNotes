@@ -11,8 +11,65 @@ final class CanvasController {
     private(set) var isRulerActive = false
     /// Number of strokes currently selected with the lasso (0 when there is no selection).
     fileprivate(set) var selectionCount = 0
+    /// The code box currently selected, if any.
+    fileprivate(set) var selectedCodeBlock: CodeBlock?
 
     @ObservationIgnored fileprivate weak var container: CanvasContainerView?
+
+    // MARK: Code boxes
+
+    /// The lasso selection, prepared for code recognition.
+    func codeInk() -> CodeInk? {
+        container?.selection.codeInk()
+    }
+
+    /// The note's code boxes as they are on screen, including changes not yet written to disk.
+    var codeBlocks: [CodeBlock]? { container?.codeLayer.blocks }
+
+    /// Adds a code box made from the lasso selection: in the handwriting's place when
+    /// `replacingSelection` is on (the strokes are removed in the same undo step), otherwise
+    /// just below it.
+    func insertCodeBlock(code: String, language: CodeLanguage, replacingSelection: Bool) {
+        guard let container else { return }
+        let inkBounds = container.selection.selectionBounds
+        var block = CodeBlock(language: language, code: code, origin: .zero)
+        let size = CodeBlockRenderer.layout(for: block).size
+
+        let proposed: CGPoint
+        if inkBounds.isNull {
+            // No selection left: put it at the top of what is on screen.
+            let canvas = container.canvasView
+            let zoom = max(canvas.zoomScale, 0.01)
+            proposed = CGPoint(x: CodeBlockRenderer.pageMargin * 2, y: canvas.contentOffset.y / zoom + 80)
+        } else if replacingSelection {
+            proposed = inkBounds.origin
+        } else {
+            proposed = CGPoint(x: inkBounds.minX, y: inkBounds.maxY + 16)
+        }
+        block.origin = CodeBlockRenderer.clampedOrigin(proposed, size: size)
+
+        let replaced = replacingSelection ? container.selection.removeSelectionForReplacement() : nil
+        if !replacingSelection { container.selection.clearSelection() }
+        container.codeLayer.insert(block, replacing: replaced)
+    }
+
+    func updateSelectedCodeBlock(code: String, language: CodeLanguage) {
+        guard let id = container?.codeLayer.selectedID else { return }
+        updateCodeBlock(id: id, code: code, language: language)
+    }
+
+    func updateCodeBlock(id: UUID, code: String, language: CodeLanguage) {
+        container?.codeLayer.update(id: id, code: code, language: language)
+    }
+
+    func deleteSelectedCodeBlock() {
+        guard let layer = container?.codeLayer, let id = layer.selectedID else { return }
+        layer.delete(id: id)
+    }
+
+    func deselectCodeBlock() {
+        container?.codeLayer.select(nil)
+    }
 
     // MARK: Lasso selection
 
@@ -92,6 +149,7 @@ final class CanvasController {
 /// `ApplePencilManager`; the parent passes the resolved `ToolConfiguration` in.
 struct PencilCanvasView: UIViewRepresentable {
     let initialDrawing: PKDrawing
+    let initialCodeBlocks: [CodeBlock]
     let template: PaperTemplate
     let tool: ToolConfiguration
     let drawingPolicy: PKCanvasViewDrawingPolicy
@@ -103,6 +161,7 @@ struct PencilCanvasView: UIViewRepresentable {
     let controller: CanvasController
     let pencil: ApplePencilManager
     let onDrawingChange: @MainActor (PKDrawing) -> Void
+    let onCodeBlocksChange: @MainActor ([CodeBlock]) -> Void
 
     func makeCoordinator() -> Coordinator {
         Coordinator(parent: self)
@@ -115,6 +174,7 @@ struct PencilCanvasView: UIViewRepresentable {
 
         // Assign ink before the delegate so opening a note doesn't register as an edit.
         canvas.drawing = initialDrawing
+        container.codeLayer.load(initialCodeBlocks)
         canvas.delegate = coordinator
         canvas.drawingPolicy = drawingPolicy
         container.template = template
@@ -134,11 +194,25 @@ struct PencilCanvasView: UIViewRepresentable {
         let controller = self.controller
         controller.container = container
         container.selection.allowsFingerInput = drawingPolicy == .anyInput
-        container.selection.onSelectionChange = { [weak controller] count in
+        container.selection.onSelectionChange = { [weak controller, weak container] count in
             if controller?.selectionCount != count { controller?.selectionCount = count }
+            // Ink and a code box are never selected at the same time.
+            if count > 0 { container?.codeLayer.select(nil) }
         }
         container.selection.onCommit = { [weak coordinator] in
             coordinator?.drawingCommitted()
+        }
+        container.codeLayer.onSelectionChange = { [weak controller, weak container] block in
+            if controller?.selectedCodeBlock != block { controller?.selectedCodeBlock = block }
+            if block != nil, container?.selection.hasSelection == true { container?.selection.clearSelection() }
+        }
+        container.codeLayer.onDrawingCommit = { [weak coordinator] in
+            coordinator?.drawingCommitted()
+        }
+        container.codeLayer.onBlocksChange = { [weak coordinator, weak container] blocks in
+            container?.updateContentSize()
+            coordinator?.parent.onCodeBlocksChange(blocks)
+            coordinator?.parent.controller.refreshUndoState()
         }
         container.assistant.onCommit = { [weak coordinator] in
             coordinator?.drawingCommitted()
@@ -213,6 +287,8 @@ struct PencilCanvasView: UIViewRepresentable {
             container.reticleView.configure(for: tool, appearance: parent.paperAppearance)
             // The lasso is this app's own selection layer; it takes the pencil while active.
             container.selection.setEnabled(tool.kind == .lasso)
+            // With the lasso, the pencil can select and move code boxes as well as fingers can.
+            container.codeLayer.allowsPencil = tool.kind == .lasso
             configureAssistant(in: container)
         }
 
@@ -261,8 +337,8 @@ struct PencilCanvasView: UIViewRepresentable {
             // Lasso edits report through drawingCommitted(); strokes lifted mid-drag are a
             // transient state that must never reach autosave.
             if container.selection.isLiftingStrokes || container.selection.isApplyingEdit { return }
-            // Shape correction and smoothing report through drawingCommitted() as well.
-            if container.assistant.isApplyingEdit { return }
+            // Shape correction, smoothing and code boxes report through drawingCommitted() as well.
+            if container.assistant.isApplyingEdit || container.codeLayer.isApplyingEdit { return }
             container.selection.drawingChangedExternally()
 
             // Exactly one more stroke with an ink tool means the user just finished writing it.
@@ -286,6 +362,8 @@ struct PencilCanvasView: UIViewRepresentable {
 
         func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
             container?.reticleView.hide()
+            // Writing elsewhere puts a selected code box down.
+            container?.codeLayer.select(nil)
             // Starting to write dismisses the squeeze palette, like the system tool palette.
             parent.pencil.dismissRadialPalette()
         }

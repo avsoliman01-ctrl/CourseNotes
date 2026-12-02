@@ -29,6 +29,10 @@ enum AppStorageKey {
     static let defaultTemplate = "notes.defaultTemplate"
     static let dashboardLayout = "dashboard.layout"
     static let dashboardSortOrder = "dashboard.sortOrder"
+    static let codeNotesEnabled = "code.enabled"
+    static let codeLanguage = "code.language"
+    static let codeIndentWidth = "code.indentWidth"
+    static let codeReplacesHandwriting = "code.replacesHandwriting"
 }
 
 struct SettingsView: View {
@@ -37,6 +41,9 @@ struct SettingsView: View {
     @Environment(\.dismiss) private var dismiss
     @AppStorage(AppStorageKey.defaultTemplate) private var defaultTemplate: PaperTemplate = .collegeRuled
     @AppStorage(AppStorageKey.paperAppearance) private var paperSetting: PaperAppearanceSetting = .system
+    @AppStorage(AppStorageKey.codeNotesEnabled) private var codeNotesEnabled = true
+    @AppStorage(AppStorageKey.codeLanguage) private var codeLanguage: CodeLanguage = .c
+    @AppStorage(AppStorageKey.codeIndentWidth) private var codeIndentWidth = 4
     @State private var shareItem: ShareItem?
     @State private var backupError: String?
 
@@ -104,6 +111,25 @@ struct SettingsView: View {
                     Text("Appearance")
                 } footer: {
                     Text("Dark paper shows every note on black with ink adapted to it: black ink appears white and colors keep their hue. Your notes aren't changed, and PDFs can still be exported on white paper from the editor's More menu. On iPad Air's LCD screen dark paper is easier on the eyes but saves little battery.")
+                }
+
+                Section {
+                    Toggle("Code Notes", isOn: $codeNotesEnabled)
+                    if codeNotesEnabled {
+                        Picker("Default Language", selection: $codeLanguage) {
+                            ForEach(CodeLanguage.allCases) { language in
+                                Text(language.displayName).tag(language)
+                            }
+                        }
+                        Picker("Indentation", selection: $codeIndentWidth) {
+                            Text("2 Spaces").tag(2)
+                            Text("4 Spaces").tag(4)
+                        }
+                    }
+                } header: {
+                    Label("Code Notes", systemImage: "curlybraces")
+                } footer: {
+                    Text("Lasso handwritten code and tap { } in the selection bar to turn it into a formatted, syntax-highlighted code box. Braces are checked against the shape of your strokes and rebuilt from your indentation, so a { read as E or a missing } is fixed. Recognition runs on your iPad. Turning this off hides the button; existing code boxes stay in your notes.")
                 }
 
                 Section("New Notes") {
