@@ -252,7 +252,9 @@ enum CodeFormatter {
             ("“", "\""), ("”", "\""), ("„", "\""), ("‘", "'"), ("’", "'"), ("‚", ","),
             ("×", "*"), ("÷", "/"), ("−", "-"), ("–", "-"), ("…", "..."), ("·", "."),
             ("≤", "<="), ("≥", ">="), ("≠", notEqual), ("→", "->"), ("⇒", "=>"),
-            ("«", "<<"), ("»", ">>"), ("\u{00A0}", " ")
+            ("«", "<<"), ("»", ">>"), ("\u{00A0}", " "),
+            // A zero written with a slash through it.
+            ("Ø", "0"), ("ø", "0"), ("∅", "0"), ("⌀", "0")
         ]
         for (from, to) in replacements {
             t = t.replacingOccurrences(of: from, with: to)
@@ -592,11 +594,20 @@ enum CodeFormatter {
         return result
     }
 
-    /// Indents by brace depth. `case` bodies and single-statement bodies get one extra level.
+    /// Operators that start a line continuing the statement above (`| DMA_CH_SRCDIR_INC_gc`).
+    /// `*` and `&` are left out: at the start of a line they are usually a pointer.
+    private static let continuationOperators = ["||", "|", "&&", "+", "-", "?", "<<", ">>", "==", "!=", ".", "->", "^", "%"]
+
+    /// Indents by brace depth. `case` bodies, single-statement bodies and the continuation lines
+    /// of a statement split over several lines get one extra level.
     private static func indentBraces(_ lines: [CodeLine], language: CodeLanguage, width: Int) -> [String] {
         var depth = 0
         var caseLevel: Int?
         var hanging = false
+        // The statement above isn't finished: it doesn't end in `;`, `{`, `}` or a label's `:`.
+        var unfinished = false
+        var endsWithOperator = false
+        var openParentheses = 0
         var output: [String] = []
         for line in lines {
             let t = line.text
@@ -619,10 +630,27 @@ enum CodeFormatter {
             if let cl = caseLevel, level == cl, !isCaseLabel, leadingCloses == 0 { level += 1 }
             if hanging, !t.hasPrefix("{") { level += 1 }
 
+            let statement = code.trimmingCharacters(in: .whitespaces)
+            let startsWithOperator = continuationOperators.contains { statement.hasPrefix($0) }
+                && !statement.hasPrefix("//") && !statement.hasPrefix("--") && !statement.hasPrefix("++")
+            if unfinished, !hanging, leadingCloses == 0, !statement.hasPrefix("{"),
+               startsWithOperator || endsWithOperator || openParentheses > 0 {
+                level += 1
+            }
+
             output.append(String(repeating: " ", count: level * width) + t)
             depth = max(0, depth + opens - closes)
             if isCaseLabel { caseLevel = level }
             hanging = opens == 0 && isBlockHeader(t)
+            if !statement.isEmpty {
+                let last = statement.last ?? ";"
+                let ended = ";{}:".contains(last) || statement.hasPrefix("#")
+                unfinished = !ended && !hanging
+                openParentheses = ended ? 0 : max(0, openParentheses + statement.filter { $0 == "(" }.count
+                    - statement.filter { $0 == ")" }.count)
+                endsWithOperator = !ended && ["|", "&", "+", "-", "*", "/", "=", "?", ",", "<", ">", "^", "%"].contains(String(last))
+                    && !statement.hasSuffix("++") && !statement.hasSuffix("--") && (last != "," || openParentheses > 0)
+            }
         }
         return output
     }

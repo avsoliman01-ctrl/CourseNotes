@@ -45,6 +45,8 @@ hover, barrel roll and Pencil haptics.
 note_app/
 ├── project.yml                         XcodeGen spec (generates CourseNotes.xcodeproj)
 ├── .github/workflows/build-unsigned-ipa.yml   CI build for Windows users → unsigned .ipa
+├── .github/workflows/recognition-test.yml     Runs handwriting samples through the code recognizer
+├── Tools/RecognitionTest/              macOS test tool, cases.json and sample .drawing files
 └── CourseNotes/
     ├── Info.plist
     ├── App/CourseNotesApp.swift        @main, environment injection, flush on background
@@ -337,7 +339,12 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
   that is still missing.
 - **Indent consistently.** Indentation is how the formatter tells where a block ends, for braces,
   Python, `begin`/`end` and VHDL alike. Code written flush left can still be formatted, but missing
-  closing braces can only be placed at the end.
+  closing braces can only be placed at the end. A statement split over several lines (the next line
+  starts with an operator like `|` or `&&`, or the line above ends with one or leaves a `(` open)
+  gets one extra level on its continuation lines.
+- **Colors.** Keywords, types, numbers, strings, comments, function names and directives each have
+  their own color. In C and C++ the file in `#include <avr/io.h>` is colored like a string, as in
+  Xcode.
 - **What autocorrect changes.** It runs before formatting and lists what it changed in the code
   sheet, where **Autocorrect** can be switched off to see the raw recognition.
   - *Comment markers*: `11`, `ll` or `||` at the start of a line or after `;`/`{`/`}` becomes `//`
@@ -351,6 +358,11 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
     clearly better match. Lookalike characters (`1`/`l`, `0`/`O`, `6`/`G`, `u`/`v`, `rn`/`m`) are
     cheap to change; other digits and capital letters almost never change, so `uint32_t` and `COMPB`
     stay as written. A name you use several times also corrects its one-off misreadings.
+  - *Register names*: each piece of a long constant is checked on its own (`EVSYS_Mux_TCCO_OVF_gc`
+    → `EVSYS_MUX_TCC0_OVF_gc`), and a known all-capitals name written partly in small letters is
+    capitalized (`EvSys` → `EVSYS`, `CH1Mux` → `CH1MUX`). A zero written with a slash (`Ø`) is a `0`.
+  - *Includes*: `<avr/io.h>` on its own line, or `include` without its `#`, becomes
+    `#include <avr/io.h>`.
   - *Learning*: when you **Insert** or **Save**, names you typed that recognition didn't produce
     become known words, and a word you fixed to a similar-looking one is fixed that way next time.
     Renames (`x` → `count`) aren't learned. **Settings › Code Notes › Forget Learned Names** clears
@@ -358,6 +370,14 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 - **Code boxes are stored next to the ink** in `Drawings/<note-id>.code.json`, so notes without code
   are unchanged and older versions of the app simply ignore the boxes. They appear in thumbnails and
   as real (selectable) text in exported PDFs.
+- **Testing recognition without an iPad.** `Tools/RecognitionTest` builds the app's recognizer,
+  autocorrect and formatter as a Mac command-line tool and runs it on handwriting samples: `.drawing`
+  files copied from `Drawings/` in the library folder. Each entry in `cases.json` names a sample, the
+  part of the page to select (as if lassoed), the language and the code as written. The
+  **Recognition test** workflow runs it on a GitHub-hosted Mac whenever `CourseNotes/Code` or the
+  tool changes. Its summary page lists Vision's candidates for every line, the code without and
+  with autocorrect, what autocorrect changed, and the character error rate against what was
+  written.
 
 ## Data and backups
 

@@ -46,12 +46,22 @@ enum CodeAutocorrect {
         private var lowercasedWords: Set<String> = []
         /// Correction targets (three letters or more) by length.
         private(set) var targets: [Int: [Target]] = [:]
+        /// Pieces of known `A_B_C` names (`DMA`, `CH`, `ENABLE`, `TCC0`), for correcting one piece
+        /// of a longer name (`EVSYS_MUX_TCCO_OVF_gc`).
+        private(set) var parts: Set<String> = []
+        private(set) var partTargets: [Int: [Target]] = [:]
 
         init(language: CodeLanguage, strong: Set<String>, weak: Set<String>, replacements: [String: String]) {
             self.language = language
             self.replacements = replacements
             for word in strong { insert(word, isWeak: false) }
             for word in weak { insert(word, isWeak: true) }
+            for word in strong {
+                let pieces = word.contains("_") ? word.split(separator: "_").map(String.init) : [word]
+                for piece in pieces where piece.count >= 3 && parts.insert(piece).inserted {
+                    partTargets[piece.count, default: []].append(Target(word: piece, characters: Array(piece), isWeak: false))
+                }
+            }
         }
 
         private mutating func insert(_ word: String, isWeak: Bool) {
@@ -264,6 +274,14 @@ enum CodeAutocorrect {
             log.record("'" + m.groups[2], "`" + m.groups[2])
             return m.groups[1] + "`" + m.groups[2] + m.after
         }
+        // A header name alone on its line, or `include` without its `#`: `<avr/io.h>`,
+        // `include < stdio. h >` → `#include <avr/io.h>`, `#include <stdio.h>`.
+        if language == .c || language == .cpp,
+           let m = firstMatch("^(\\s*)(include\\s*)?<\\s*([A-Za-z0-9_][A-Za-z0-9_./\\s+-]*?\\.\\s*(?:h|hpp|hh))\\s*>\\s*$", in: text) {
+            let fixed = m.groups[1] + "#include <" + m.groups[3].replacingOccurrences(of: " ", with: "") + ">"
+            log.record(text, fixed)
+            return fixed
+        }
         guard language.directivePrefix == "#",
               let m = firstMatch("^(\\s*)(#|H|tt|TT|Ht|ff|FF)\\s*([A-Za-z0-9]{2,})(?![A-Za-z0-9_])", in: text) else { return text }
         let word = m.groups[3]
@@ -468,10 +486,62 @@ enum CodeAutocorrect {
             guard token.allSatisfy({ $0.isNumber || digits[$0] != nil }) else { return nil }
             return String(token.map { digits[$0] ?? $0 })
         }
-        guard token.count >= 3, let match = bestMatch(for: token, vocabulary: vocabulary, counts: counts) else { return nil }
-        guard !language.isCaseSensitive else { return match }
-        // VHDL and assembly ignore case: keep the case it was written in.
-        return token == token.uppercased() ? match.uppercased() : match.lowercased()
+        guard token.count >= 3 else { return nil }
+        if language.isCaseSensitive, let shouted = capitalized(token, vocabulary: vocabulary) { return shouted }
+        if let match = bestMatch(for: token, vocabulary: vocabulary, counts: counts) {
+            guard !language.isCaseSensitive else { return match }
+            // VHDL and assembly ignore case: keep the case it was written in.
+            return token == token.uppercased() ? match.uppercased() : match.lowercased()
+        }
+        return token.contains("_") ? correctedParts(token, vocabulary: vocabulary) : nil
+    }
+
+    /// Lowercase letters whose capital is written the same way, only bigger.
+    private static let sameShapeLetters = Set("cosuvwxzkp")
+
+    /// A register-style name written partly in small letters: `EvSys` → `EVSYS`, `CH1Mux` → `CH1MUX`.
+    /// Only when the capitalized name is known, and the word isn't an ordinary `Title` (`Data`,
+    /// `Status` stay): it has a capital after a small letter, or its small letters look like capitals.
+    private static func capitalized(_ token: String, vocabulary: Vocabulary) -> String? {
+        let upper = token.uppercased()
+        guard upper != token, token.first?.isUppercase == true, vocabulary.words.contains(upper) else { return nil }
+        let letters = Array(token)
+        let capitalAfterSmall = letters.indices.dropFirst().contains { letters[$0].isUppercase && letters[$0 - 1].isLowercase }
+        let smallLookCapital = letters.filter(\.isLowercase).allSatisfy { sameShapeLetters.contains($0) }
+        return capitalAfterSmall || smallLookCapital ? upper : nil
+    }
+
+    /// Suffixes of AVR register constants, written in small letters (`DMA_CH_ENABLE_bm`).
+    private static let constantSuffixes: Set<String> = ["gc", "gm", "gp", "bm", "bp", "vect"]
+
+    /// Corrects the pieces of an `A_B_C` name one at a time: `EVSYS_Mux_TCCO_OVF_gc` →
+    /// `EVSYS_MUX_TCC0_OVF_gc`.
+    private static func correctedParts(_ token: String, vocabulary: Vocabulary) -> String? {
+        var pieces = token.split(separator: "_", omittingEmptySubsequences: false).map(String.init)
+        let named = pieces.filter { $0.count >= 2 && $0.contains(where: \.isLetter) && !constantSuffixes.contains($0) }
+        let capitals = named.filter { $0 == $0.uppercased() }.count
+        // Mostly capitals, like a register constant: small letters in a piece were meant big.
+        let isConstant = capitals > 0 && capitals * 2 > named.count
+        var changed = false
+        for k in pieces.indices {
+            let piece = pieces[k]
+            guard piece.count >= 3, !constantSuffixes.contains(piece), !vocabulary.contains(piece),
+                  !vocabulary.parts.contains(piece) else { continue }
+            var fixed = piece
+            if isConstant, piece.first?.isUppercase == true,
+               piece.filter(\.isLowercase).allSatisfy({ sameShapeLetters.contains($0) }) {
+                fixed = piece.uppercased()
+            }
+            if !vocabulary.parts.contains(fixed),
+               let match = bestMatch(for: fixed, vocabulary: vocabulary, counts: [:], parts: true) {
+                fixed = match
+            }
+            if fixed != piece {
+                pieces[k] = fixed
+                changed = true
+            }
+        }
+        return changed ? pieces.joined(separator: "_") : nil
     }
 
     /// Most edits a word of this length may need to count as a misreading of another word.
@@ -488,7 +558,7 @@ enum CodeAutocorrect {
 
     /// The one word `token` is most likely a misreading of, if there is a clear one.
     private static func bestMatch(for token: String, vocabulary: Vocabulary, counts: [String: Int],
-                                  limit: Double? = nil) -> String? {
+                                  limit: Double? = nil, parts: Bool = false) -> String? {
         let chars = Array(token)
         let length = chars.count
         let tokenCount = counts[token] ?? 0
@@ -522,8 +592,9 @@ enum CodeAutocorrect {
             }
         }
 
+        let table = parts ? vocabulary.partTargets : vocabulary.targets
         for targetLength in max(3, length - 2)...(length + 2) {
-            for target in vocabulary.targets[targetLength] ?? [] {
+            for target in table[targetLength] ?? [] {
                 consider(target.word, target.characters, weak: target.isWeak)
             }
         }

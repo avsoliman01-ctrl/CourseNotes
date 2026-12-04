@@ -104,6 +104,13 @@ enum CodeHighlighter {
             let p = u[index - 1]
             return isWordUnit(p) || p == 41 || p == 93 || p == 39
         }
+        /// The end (after `>`) of a header name like `<avr/io.h>` starting at `index`.
+        func includeEnd(_ index: Int) -> Int? {
+            var j = index + 1
+            while j < n, isWordUnit(u[j]) || u[j] == 46 || u[j] == 47 || u[j] == 45 || u[j] == 43 { j += 1 }
+            return j > index + 1 && j < n && u[j] == 62 ? j + 1 : nil
+        }
+        let hasIncludes = language == .c || language == .cpp
 
         let quote: UInt16 = 39
         let delimiters = Set(language.stringDelimiters.compactMap { $0.utf16.first })
@@ -145,8 +152,26 @@ enum CodeHighlighter {
             }
             if let directive, c == directive {
                 if directive == 35 {
-                    // `#include <stdio.h>`: the whole line.
                     if wasLineStart {
+                        var j = i + 1
+                        while j < n, u[j] == 32 || u[j] == 9 { j += 1 }
+                        let wordStart = j
+                        while j < n, isWordUnit(u[j]) { j += 1 }
+                        let word = String(decoding: u[wordStart..<j], as: UTF16.self)
+                        if ["include", "import", "include_next"].contains(word) {
+                            // `#include <avr/io.h>`: the directive, then the file like a string.
+                            paint(i, j, theme.directive)
+                            var k = j
+                            while k < n, u[k] == 32 || u[k] == 9 { k += 1 }
+                            if k < n, u[k] == 60, let close = includeEnd(k) {
+                                paint(k, close, theme.string)
+                                i = close
+                            } else {
+                                i = j
+                            }
+                            continue
+                        }
+                        // `#define F_CPU 16000000UL`: the whole line.
                         let end = endOfLine(i)
                         paint(i, end, theme.directive)
                         i = end
@@ -157,6 +182,16 @@ enum CodeHighlighter {
                     while j < n, isWordUnit(u[j]) { j += 1 }
                     paint(i, j, theme.directive)
                     i = j
+                    continue
+                }
+            }
+            if hasIncludes, wasLineStart, c == 60, let close = includeEnd(i) {
+                // A header name alone on its line (`<avr/io.h>` written without `#include`).
+                var k = close
+                while k < n, u[k] == 32 || u[k] == 9 { k += 1 }
+                if k == n || u[k] == 10 {
+                    paint(i, close, theme.string)
+                    i = close
                     continue
                 }
             }

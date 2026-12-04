@@ -54,6 +54,85 @@ enum CodeLibraryWords {
         for port in ["A", "B", "C", "D", "E", "F"] {
             for bit in 0...7 { names.insert("P\(port)\(bit)") }
         }
+        names.formUnion(xmegaConstants)
+        return names
+    }()
+
+    /// XMEGA register names and the `_bm` / `_gc` constants written into them, built from the
+    /// patterns in Atmel's device headers.
+    private static let xmegaConstants: Set<String> = {
+        var names = words("""
+            EVSYS STROBE CH0DATA CH1DATA CH0DATAL CH0DATAH CH1DATAL CH1DATAH MUX TEMP \
+            DMA_ENABLE_bm DMA_RESET_bm DMA_CH0ERRIF_bm DMA_CH0TRNIF_bm \
+            PMIC_LOLVLEN_bm PMIC_MEDLVLEN_bm PMIC_HILVLEN_bm CCP_IOREG_gc CLK_SCLKSEL_RC32M_gc \
+            CLK_SCLKSEL_RC2M_gc OSC_RC32MEN_bm OSC_RC32MRDY_bm \
+            ADC_ENABLE_bm ADC_FLUSH_bm ADC_CH_START_bm ADC_CH_CHIF_bm ADC_RESOLUTION_12BIT_gc \
+            ADC_RESOLUTION_8BIT_gc ADC_CONMODE_bm ADC_FREERUN_bm ADC_REFSEL_INT1V_gc ADC_REFSEL_AREFA_gc \
+            ADC_REFSEL_VCC_gc ADC_CH_INPUTMODE_SINGLEENDED_gc ADC_CH_INPUTMODE_DIFF_gc \
+            DAC_ENABLE_bm DAC_CH0EN_bm DAC_CH1EN_bm DAC_CHSEL_SINGLE_gc DAC_CHSEL_DUAL_gc \
+            DAC_REFSEL_INT1V_gc DAC_REFSEL_AVCC_gc DAC_REFSEL_AREFA_gc DAC_CH0TRIG_bm \
+            SPI_ENABLE_bm SPI_MASTER_bm SPI_DORD_bm SPI_CLK2X_bm SPI_IF_bm SPI_MODE_0_gc SPI_MODE_1_gc \
+            SPI_MODE_2_gc SPI_MODE_3_gc SPI_PRESCALER_DIV4_gc SPI_PRESCALER_DIV16_gc SPI_PRESCALER_DIV64_gc \
+            SPI_PRESCALER_DIV128_gc USART_RXCIF_bm USART_TXCIF_bm USART_DREIF_bm USART_RXEN_bm \
+            USART_TXEN_bm USART_CLK2X_bm USART_CHSIZE_8BIT_gc USART_PMODE_DISABLED_gc \
+            USART_CMODE_ASYNCHRONOUS_gc USART_SBMODE_bm PORT_OPC_TOTEM_gc PORT_OPC_PULLUP_gc \
+            PORT_OPC_PULLDOWN_gc PORT_OPC_WIREDAND_gc PORT_ISC_BOTHEDGES_gc PORT_ISC_RISING_gc \
+            PORT_ISC_FALLING_gc PORT_ISC_INPUT_DISABLE_gc PORT_INVEN_bm
+            """)
+        let levels = ["OFF", "LO", "MED", "HI"]
+        for kind in ["ERR", "TRN"] {
+            for level in levels { names.insert("DMA_CH_\(kind)INTLVL_\(level)_gc") }
+        }
+        for flag in ["ENABLE", "RESET", "REPEAT", "TRFREQ", "SINGLE", "ERRIF", "TRNIF", "CHBUSY", "CHPEND"] {
+            names.insert("DMA_CH_\(flag)_bm")
+        }
+        for size in ["1BYTE", "2BYTE", "4BYTE", "8BYTE"] { names.insert("DMA_CH_BURSTLEN_\(size)_gc") }
+        for end in ["SRC", "DEST"] {
+            for mode in ["NONE", "BLOCK", "BURST", "TRANSACTION"] { names.insert("DMA_CH_\(end)RELOAD_\(mode)_gc") }
+            for direction in ["FIXED", "INC", "DEC"] { names.insert("DMA_CH_\(end)DIR_\(direction)_gc") }
+        }
+        names.insert("DMA_CH_TRIGSRC_OFF_gc")
+        for channel in 0...3 {
+            names.insert("DMA_CH_TRIGSRC_EVSYS_CH\(channel)_gc")
+            names.insert("DMA_CH_TRIGSRC_ADCA_CH\(channel)_gc")
+        }
+        let timers = ["TCC0", "TCC1", "TCD0", "TCD1", "TCE0", "TCE1", "TCF0"]
+        let timerEvents = ["OVF", "ERR", "CCA", "CCB", "CCC", "CCD"]
+        for timer in timers {
+            for event in timerEvents {
+                names.insert("EVSYS_CHMUX_\(timer)_\(event)_gc")
+                names.insert("DMA_CH_TRIGSRC_\(timer)_\(event)_gc")
+            }
+        }
+        names.insert("EVSYS_CHMUX_OFF_gc")
+        for port in ["A", "B", "C", "D", "E", "F"] {
+            for pin in 0...7 { names.insert("EVSYS_CHMUX_PORT\(port)_PIN\(pin)_gc") }
+        }
+        for channel in 0...7 {
+            names.insert("CH\(channel)MUX")
+            names.insert("CH\(channel)CTRL")
+            names.insert("EVSYS_CH\(channel)")
+            names.insert("PIN\(channel)_bm")
+            names.insert("PIN\(channel)_bp")
+        }
+        for prescaler in ["OFF", "DIV1", "DIV2", "DIV4", "DIV8", "DIV64", "DIV256", "DIV1024"] {
+            names.insert("TC_CLKSEL_\(prescaler)_gc")
+        }
+        for mode in ["NORMAL", "FRQ", "SS", "DS_T", "DS_TB", "DS_B"] { names.insert("TC_WGMODE_\(mode)_gc") }
+        for level in levels {
+            names.insert("TC_OVFINTLVL_\(level)_gc")
+            names.insert("TC_ERRINTLVL_\(level)_gc")
+            names.insert("USART_RXCINTLVL_\(level)_gc")
+            names.insert("USART_DREINTLVL_\(level)_gc")
+            names.insert("PORT_INT0LVL_\(level)_gc")
+            names.insert("ADC_CH_INTLVL_\(level)_gc")
+        }
+        for channel in ["A", "B", "C", "D"] {
+            names.insert("TC0_CC\(channel)EN_bm")
+            names.insert("TC0_CC\(channel)IF_bm")
+            names.insert("TC_CC\(channel)INTLVL_LO_gc")
+        }
+        names.formUnion(["TC0_OVFIF_bm", "TC0_ERRIF_bm", "TC1_OVFIF_bm"])
         return names
     }()
 
