@@ -334,22 +334,27 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 - **How braces are fixed.** Vision reads code as if it were prose, so a handwritten `{` often comes
   back as `E` and a lone `}` is often missing. Three things correct this: each stroke is compared
   with the shape of a brace (a curly stroke with a point on one side replaces whatever Vision read
-  there, or is added back if Vision skipped it); `E` or `3` where a brace belongs (after `)`, before
-  `else`) is read as a brace; and blocks are rebuilt from your indentation, adding any `{` or `}`
-  that is still missing.
+  there, or is added back if Vision skipped it; a square bracket with a short tick at its middle,
+  drawn as two strokes, counts too); `E` or `3` where a brace belongs (after `)`, before `else`) is
+  read as a brace; and blocks are rebuilt from your indentation, adding any `{` or `}` that is still
+  missing. Comment lines don't count: they can be written wherever there's room.
 - **Indent consistently.** Indentation is how the formatter tells where a block ends, for braces,
   Python, `begin`/`end` and VHDL alike. Code written flush left can still be formatted, but missing
   closing braces can only be placed at the end. A statement split over several lines (the next line
   starts with an operator like `|` or `&&`, or the line above ends with one or leaves a `(` open)
-  gets one extra level on its continuation lines.
+  gets one extra level on its continuation lines. Assignments, comparisons, `&&`, `||`, `|` and
+  shifts get one space on each side, and a cast stays tight: `(uint8_t)(value)`.
 - **Colors.** Keywords, types, numbers, strings, comments, function names and directives each have
   their own color. In C and C++ the file in `#include <avr/io.h>` is colored like a string, as in
   Xcode.
 - **What autocorrect changes.** It runs before formatting and lists what it changed in the code
   sheet, where **Autocorrect** can be switched off to see the raw recognition.
   - *Comment markers*: `11`, `ll` or `||` at the start of a line or after `;`/`{`/`}` becomes `//`
-    when what follows reads like a comment; `1#`/`l*` becomes `/*`, and a closing `#/` becomes `*/`.
-    VHDL gets `--`. Lines inside a multi-line comment are left exactly as written.
+    when what follows reads like a comment, also when written against the first word
+    (`llincrements` → `//increments`); `1#`/`l*` becomes `/*`, and a closing `#/` becomes `*/`, also
+    against the last word (`on CH1#/` → `on CH1 */`). Text after a `;` that ends in a stray `*` is a
+    comment with both markers misread. VHDL gets `--`. Lines inside a multi-line comment are left
+    exactly as written.
   - *Spacing*: spaces Vision adds inside names and member accesses (`DMA. CTRL`, `uint16 _t`,
     `p - > next`, `std : : cout`) and inside operators (`= =`, `+ =`, `i + +`) are removed. Strings
     and comments are never touched.
@@ -360,9 +365,17 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
     stay as written. A name you use several times also corrects its one-off misreadings.
   - *Register names*: each piece of a long constant is checked on its own (`EVSYS_Mux_TCCO_OVF_gc`
     → `EVSYS_MUX_TCC0_OVF_gc`), and a known all-capitals name written partly in small letters is
-    capitalized (`EvSys` → `EVSYS`, `CH1Mux` → `CH1MUX`). A zero written with a slash (`Ø`) is a `0`.
+    capitalized (`EvSys` → `EVSYS`, `EuSys` → `EVSYS`, `CH1Mux` → `CH1MUX`). A `-` read for `_`
+    is joined back when the name ends like a constant (`DMA-ENABLE_bm`, `INC-g0`) or is being declared
+    (`void init-Event(void)`), and a misread `_gc`/`_bm` (`_ge`, `_96`, `_Dn`) is repaired from the
+    names it belongs to. `I` or `l` in front of a constant at the start of a continued line is the `|`
+    it stands for (`IDMA_CH_SINGLE_bm` → `| DMA_CH_SINGLE_bm`), and `#` inside a name is an `H`. A
+    zero written with a slash (`Ø`), and a lone `O` or `D` where a value goes (`= D;`), is a `0`;
+    `D` for `0` and `D` for `O` count as lookalikes in names (`CHD` → `CH0`, `DESTAODRO` →
+    `DESTADDR0`), and a long capitalized name may have one misread capital (`ADDRITRL` → `ADDRCTRL`).
   - *Includes*: `<avr/io.h>` on its own line, or `include` without its `#`, becomes
-    `#include <avr/io.h>`.
+    `#include <avr/io.h>`, and a misread library header is corrected (`<avc/io.h>` → `<avr/io.h>`,
+    `<iostrearn>` → `<iostream>`). Headers in quotes are your own and stay as written.
   - *Learning*: when you **Insert** or **Save**, names you typed that recognition didn't produce
     become known words, and a word you fixed to a similar-looking one is fixed that way next time.
     Renames (`x` → `count`) aren't learned. **Settings › Code Notes › Forget Learned Names** clears

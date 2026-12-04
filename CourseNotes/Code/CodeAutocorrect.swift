@@ -312,7 +312,8 @@ enum CodeAutocorrect {
             return !trimmed.hasPrefix("*") && !trimmed.hasPrefix("#") && trimmed.contains(where: { ";{}()=".contains($0) })
         } ?? true
         guard closer.hasPrefix("*") || closer.hasSuffix("/") || onlyCloser || openedHere || nextIsCode else { return t }
-        log.record(glued ? m.groups[1] + closer : closer, glued ? m.groups[1] + " */" : "*/")
+        let lastWord = glued ? (m.before.split(separator: " ").last.map(String.init) ?? "") + m.groups[1] : ""
+        log.record(lastWord + closer, glued ? lastWord + " */" : "*/")
         inBlockComment = false
         return String(t[..<searchStart]) + m.before + m.groups[1] + (glued ? " */" : "*/")
     }
