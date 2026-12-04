@@ -416,7 +416,8 @@ final class LassoSelectionController: NSObject, UIGestureRecognizerDelegate {
         let points = strokes.map { stroke in
             stroke.path.interpolatedPoints(by: .distance(3)).map { $0.location.applying(stroke.transform) }
         }
-        return CodeInk(image: image, imageRect: rect, strokes: points, bounds: inkBounds)
+        guard let cgImage = image.cgImage else { return nil }
+        return CodeInk(cgImage: cgImage, imageRect: rect, strokes: points, bounds: inkBounds)
     }
 
     /// Removes the selected strokes as part of a larger edit (the caller registers the undo step).

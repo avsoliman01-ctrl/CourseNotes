@@ -1,0 +1,34 @@
+# Runs handwritten code samples (Tools/RecognitionTest) through the app's own recognizer, autocorrect
+# and formatter on a GitHub-hosted Mac, where Apple's Vision is available. The report is shown on the
+# run's summary page.
+name: Recognition test
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ['**']
+    paths:
+      - 'CourseNotes/Code/**'
+      - 'Tools/RecognitionTest/**'
+      - '.github/workflows/recognition-test.yml'
+
+jobs:
+  recognize:
+    runs-on: macos-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Build the test tool
+        run: |
+          swiftc -O -swift-version 5 -target "$(uname -m)-apple-macos14.0" -o recognition-test \
+            CourseNotes/Code/CodeLanguage.swift \
+            CourseNotes/Code/CodeLibraryWords.swift \
+            CourseNotes/Code/CodeFormatter.swift \
+            CourseNotes/Code/CodeAutocorrect.swift \
+            CourseNotes/Code/CodeRecognizer.swift \
+            Tools/RecognitionTest/main.swift
+
+      - name: Recognize the samples
+        run: ./recognition-test Tools/RecognitionTest/cases.json | tee -a "$GITHUB_STEP_SUMMARY"

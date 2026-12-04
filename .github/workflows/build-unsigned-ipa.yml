@@ -7,6 +7,10 @@ on:
   # Every branch builds, so work in progress can be compiled before it is merged into main.
   push:
     branches: ['**']
+    # The recognition test tool and its samples aren't part of the app.
+    paths-ignore:
+      - 'Tools/**'
+      - '.github/workflows/recognition-test.yml'
 
 jobs:
   build:

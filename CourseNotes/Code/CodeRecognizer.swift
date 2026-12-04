@@ -1,10 +1,11 @@
-import UIKit
+import CoreGraphics
+import Foundation
 import Vision
 
 /// Selected handwriting, prepared for code recognition.
 struct CodeInk {
-    /// The strokes in black on white.
-    let image: UIImage
+    /// The strokes in black on white, in pixels.
+    let cgImage: CGImage
     /// The part of the page the image shows, in canvas content coordinates.
     let imageRect: CGRect
     /// Points along each stroke, in canvas content coordinates.
@@ -40,7 +41,7 @@ enum CodeRecognizer {
     }
 
     private static func readLines(_ ink: CodeInk, language: CodeLanguage) throws -> [CodeLine] {
-        guard let cgImage = ink.image.cgImage else { return [] }
+        let cgImage = ink.cgImage
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
         // Code isn't prose: language correction turns `{` into letters and rewrites names.

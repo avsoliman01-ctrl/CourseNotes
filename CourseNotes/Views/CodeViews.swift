@@ -53,7 +53,7 @@ struct CodeSheet: View {
             Form {
                 if case .handwriting(let ink) = request.source {
                     Section("Selected Handwriting") {
-                        Image(uiImage: ink.image)
+                        Image(decorative: ink.cgImage, scale: 1)
                             .resizable()
                             .scaledToFit()
                             .frame(maxHeight: 160)

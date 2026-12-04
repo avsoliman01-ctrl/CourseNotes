@@ -1,0 +1,16 @@
+[
+  {
+    "name": "XMEGA event system",
+    "drawing": "Samples/xmega-dma.drawing",
+    "rect": [80, 1185, 1011, 1440],
+    "language": "c",
+    "expected": "void init_Event(void) {\n    EVSYS.CH0MUX = EVSYS_MUX_TCC0_OVF_gc; /* output overflow on CH0 */\n    EVSYS.CH1MUX = EVSYS_MUX_TCC0_CCA_gc; /* when compare */\n    /* channel A is flagged it outputs on CH1 */\n    /* you will later set DMA.CH0.TRIGSRC = EVSYS_CH1 */\n}"
+  },
+  {
+    "name": "XMEGA DMA setup",
+    "drawing": "Samples/xmega-dma.drawing",
+    "rect": [80, 1525, 1011, 2080],
+    "language": "c",
+    "expected": "#include <avr/io.h>\nvoid DMA_init(uint16 lut) {\n    DMA.CTRL = 0; // Enables DMA Controller\n    DMA.CH0.CTRLA = 0; // Puts Channel 0 into Single-Shot, repeat, burst\n    DMA.CH0.ADDRCTRL = DMA_SRCRELOAD_BLOCK_gc\n        | DMA_CH_SRCDIR_INC_gc\n        | DMA_DESRELOAD_BURST_gc //resets des address after burst\n        | DMA_CH_DESDIR_INC_gc; //increments through burst\n    DMA.CH0.DESTADDR0 = (uint8)(destination_address);\n    DMA.CH0.DESTADDR1 = (uint8)(destination_address >> 8);\n    DMA.CH0.DESTADDR2 = 0;\n    DMA.CTRL = DMA_ENABLE_bm; //enable DMA\n    DMA.CH0.CTRLA = DMA_CH_ENABLE_bm | DMA_CH_REPEAT_bm\n        | DMA_CH_SINGLE_bm | DMA_CH_BURTLEN_2BYTE_gc;\n}"
+  }
+]
