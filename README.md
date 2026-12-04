@@ -31,7 +31,9 @@ hover, barrel roll and Pencil haptics.
 - **Code Notes** (Settings toggle): lasso handwritten code and tap **{ }** to turn it into a formatted,
   syntax-highlighted code box. Languages: C, C++, C#, Java, JavaScript, Python, Swift, Rust, Go, MATLAB,
   AVR and ARM assembly, VHDL, Verilog, SystemVerilog and plain text. Braces are checked against
-  the shape of your strokes, so a `{` read as `E` or a dropped `}` is fixed.
+  the shape of your strokes, so a `{` read as `E` or a dropped `}` is fixed. **Code autocorrect**
+  fixes comment markers read as `11` or `1#`, stray spaces (`DMA. CTRL`, `uint16 _t`) and misread
+  names (`uintl6_t`), and learns the names you correct.
 - **Storage**: `PKDrawing` binary data plus JSON metadata on disk. The library is visible in the
   Files app, and you can export a one-tap backup zip. Notes export as multi-page PDFs.
 
@@ -70,6 +72,8 @@ note_app/
     │   ├── CodeLanguage.swift          Supported languages, keywords, comment and string rules
     │   ├── CodeRecognizer.swift        Vision text recognition + stroke-shape brace detection
     │   ├── CodeFormatter.swift         Lookalike fixes, brace repair, indentation per language
+    │   ├── CodeAutocorrect.swift       Comment markers, spacing, misread names, learning from edits
+    │   ├── CodeLibraryWords.swift      Library functions, AVR/XMEGA registers, common names
     │   └── CodeBlock.swift             Code box model, syntax highlighting, shared renderer
     ├── Views/
     │   ├── SidebarView.swift           NavigationSplitView root + sidebar
@@ -284,7 +288,7 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 | Fill a shape | Select a closed shape with the lasso (or tap its outline), switch the selection bar to **Fill**, and tap a color. The drop button offers **Solid** or **Light** fill and **Remove Fill**. Fills sit beneath all ink, so writing on top stays visible. |
 | Handwriting to code | Write code on the page, indenting blocks the way you would on a keyboard. Lasso it and tap **{ }** in the selection bar. Pick the language, check the text (it stays editable), then **Insert**. With **Replace Handwriting** on, the code box takes the handwriting's place; Undo brings the ink back. |
 | Work with a code box | Tap it with a finger (or the pencil while the lasso is active) to select it, then drag it to move it. The bar at the bottom changes the language, edits, copies or deletes it. Writing over a box annotates it. |
-| Turn Code Notes on or off | **Settings › Code Notes**, which also sets the default language and 2- or 4-space indentation. Turning it off only hides the **{ }** button. |
+| Turn Code Notes on or off | **Settings › Code Notes**, which also sets the default language, 2- or 4-space indentation and **Autocorrect Code**. Turning Code Notes off only hides the **{ }** button. |
 
 ### Notes on the drawing-assistance features
 
@@ -334,6 +338,23 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 - **Indent consistently.** Indentation is how the formatter tells where a block ends, for braces,
   Python, `begin`/`end` and VHDL alike. Code written flush left can still be formatted, but missing
   closing braces can only be placed at the end.
+- **What autocorrect changes.** It runs before formatting and lists what it changed in the code
+  sheet, where **Autocorrect** can be switched off to see the raw recognition.
+  - *Comment markers*: `11`, `ll` or `||` at the start of a line or after `;`/`{`/`}` becomes `//`
+    when what follows reads like a comment; `1#`/`l*` becomes `/*`, and a closing `#/` becomes `*/`.
+    VHDL gets `--`. Lines inside a multi-line comment are left exactly as written.
+  - *Spacing*: spaces Vision adds inside names and member accesses (`DMA. CTRL`, `uint16 _t`,
+    `p - > next`, `std : : cout`) and inside operators (`= =`, `+ =`, `i + +`) are removed. Strings
+    and comments are never touched.
+  - *Misread names*: a word that is close to a keyword, type, library function or register (AVR and
+    XMEGA names are built in for C, C++ and AVR assembly) is corrected, but only when one word is a
+    clearly better match. Lookalike characters (`1`/`l`, `0`/`O`, `6`/`G`, `u`/`v`, `rn`/`m`) are
+    cheap to change; other digits and capital letters almost never change, so `uint32_t` and `COMPB`
+    stay as written. A name you use several times also corrects its one-off misreadings.
+  - *Learning*: when you **Insert** or **Save**, names you typed that recognition didn't produce
+    become known words, and a word you fixed to a similar-looking one is fixed that way next time.
+    Renames (`x` → `count`) aren't learned. **Settings › Code Notes › Forget Learned Names** clears
+    this; it's stored on the iPad, per language.
 - **Code boxes are stored next to the ink** in `Drawings/<note-id>.code.json`, so notes without code
   are unchanged and older versions of the app simply ignore the boxes. They appear in thumbnails and
   as real (selectable) text in exported PDFs.

@@ -49,7 +49,8 @@ enum CodeRecognizer {
         request.automaticallyDetectsLanguage = false
         try VNImageRequestHandler(cgImage: cgImage, options: [:]).perform([request])
 
-        var rows = (request.results ?? []).compactMap { row(from: $0, ink: ink, language: language) }
+        let vocabulary = CodeAutocorrect.vocabulary(for: language)
+        var rows = (request.results ?? []).compactMap { row(from: $0, ink: ink, language: language, vocabulary: vocabulary) }
         rows = mergeRows(rows)
         applyBraceStrokes(ink, to: &rows)
         rows.sort { $0.box.midY < $1.box.midY }
@@ -68,12 +69,12 @@ enum CodeRecognizer {
     }
 
     private static func row(from observation: VNRecognizedTextObservation, ink: CodeInk,
-                            language: CodeLanguage) -> Row? {
-        let candidates = observation.topCandidates(3)
+                            language: CodeLanguage, vocabulary: CodeAutocorrect.Vocabulary) -> Row? {
+        let candidates = observation.topCandidates(5)
         // Vision's first guess, unless a close runner-up reads more like code in this language.
         guard let best = candidates.enumerated().max(by: {
-            score($0.element.string, language: language) - Double($0.offset) * 0.75
-                < score($1.element.string, language: language) - Double($1.offset) * 0.75
+            score($0.element.string, language: language, vocabulary: vocabulary) - Double($0.offset) * 0.75
+                < score($1.element.string, language: language, vocabulary: vocabulary) - Double($1.offset) * 0.75
         })?.element else { return nil }
 
         let text = best.string
@@ -99,17 +100,21 @@ enum CodeRecognizer {
                       height: normalized.height * r.height)
     }
 
-    /// Higher for text that looks like code in `language`: known words, balanced brackets, ASCII.
-    private static func score(_ text: String, language: CodeLanguage) -> Double {
+    /// Higher for text that looks like code in `language`: known words and names, a real comment
+    /// marker, balanced brackets, ASCII.
+    private static func score(_ text: String, language: CodeLanguage, vocabulary: CodeAutocorrect.Vocabulary) -> Double {
         var score = 0.0
         for word in text.split(whereSeparator: { !($0.isLetter || $0.isNumber || $0 == "_") }) {
             let key = language.isCaseSensitive ? String(word) : word.lowercased()
             if language.keywords.contains(key) {
                 score += 2
-            } else if language.types.contains(key) {
+            } else if language.types.contains(key) || (word.count >= 3 && vocabulary.contains(String(word))) {
                 score += 1
             }
         }
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        if language.lineComments.contains(where: { trimmed.hasPrefix($0) }) { score += 1.5 }
+        if let block = language.blockComment, trimmed.hasPrefix(block.open) { score += 1.5 }
         for (open, close) in [("(", ")"), ("[", "]")] {
             let opens = text.filter { String($0) == open }.count
             let closes = text.filter { String($0) == close }.count

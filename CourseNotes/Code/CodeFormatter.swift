@@ -6,6 +6,8 @@ struct CodeLine: Equatable {
     var text: String
     /// Indentation level (0 = leftmost), read from the handwriting or the typed text.
     var level: Int
+    /// The line is inside a `/* … */` comment opened on an earlier line: formatting leaves it alone.
+    var isComment = false
 }
 
 enum CodeSegmentKind {
@@ -89,6 +91,23 @@ enum CodeLexer {
     static func code(of line: String, language: CodeLanguage) -> String {
         segments(of: line, language: language).filter { $0.kind == .code }.map(\.text).joined()
     }
+
+    /// For each line, whether it starts inside a `/* … */` comment opened on an earlier line.
+    static func blockCommentFlags(_ lines: [String], language: CodeLanguage) -> [Bool] {
+        guard let block = language.blockComment else { return lines.map { _ in false } }
+        var inComment = false
+        return lines.map { line in
+            let starts = inComment
+            if inComment {
+                if line.contains(block.close) { inComment = false }
+            } else if let last = segments(of: line, language: language).last, last.kind == .comment,
+                      last.text.hasPrefix(block.open),
+                      !(last.text.count >= block.open.count + block.close.count && last.text.hasSuffix(block.close)) {
+                inComment = true
+            }
+            return starts
+        }
+    }
 }
 
 /// Turns recognized (or typed) lines into tidy code:
@@ -112,7 +131,12 @@ enum CodeFormatter {
 
     static func format(_ input: [CodeLine], language: CodeLanguage, indentWidth: Int = 4) -> String {
         let width = max(1, indentWidth)
-        var lines = input.map { CodeLine(text: clean($0.text, language: language), level: max(0, $0.level)) }
+        let inComment = CodeLexer.blockCommentFlags(input.map(\.text), language: language)
+        var lines = zip(input, inComment).map { line, isComment in
+            isComment
+                ? CodeLine(text: line.text.trimmingCharacters(in: .whitespaces), level: max(0, line.level), isComment: true)
+                : CodeLine(text: clean(line.text, language: language), level: max(0, line.level))
+        }
         while lines.first?.text.isEmpty == true { lines.removeFirst() }
         while lines.last?.text.isEmpty == true { lines.removeLast() }
 
@@ -221,7 +245,7 @@ enum CodeFormatter {
         return result
     }
 
-    private static func normalizeCharacters(_ text: String, language: CodeLanguage) -> String {
+    static func normalizeCharacters(_ text: String, language: CodeLanguage) -> String {
         var t = text
         let notEqual = language == .vhdl ? "/=" : (language == .matlab ? "~=" : "!=")
         let replacements: [(String, String)] = [
@@ -427,7 +451,7 @@ enum CodeFormatter {
         var lines = input
         var parenDepth = 0
         var bracketDepth = 0
-        for i in lines.indices where !lines[i].text.isEmpty {
+        for i in lines.indices where !lines[i].text.isEmpty && !lines[i].isComment {
             var t = lines[i].text
             let level = lines[i].level
             let next = nextContent(after: i, in: lines)
@@ -509,7 +533,7 @@ enum CodeFormatter {
     private static func repairBraces(_ input: [CodeLine], language: CodeLanguage) -> [CodeLine] {
         var lines = input
 
-        for i in lines.indices where !lines[i].text.isEmpty && isBlockHeader(lines[i].text) {
+        for i in lines.indices where !lines[i].text.isEmpty && !lines[i].isComment && isBlockHeader(lines[i].text) {
             let level = lines[i].level
             var j = i + 1
             var bodyLines = 0
@@ -535,7 +559,7 @@ enum CodeFormatter {
         var open: [OpenBlock] = []
         for index in lines.indices {
             var line = lines[index]
-            if line.text.isEmpty {
+            if line.text.isEmpty || line.isComment {
                 result.append(line)
                 continue
             }
@@ -580,6 +604,10 @@ enum CodeFormatter {
                 output.append("")
                 continue
             }
+            if line.isComment {
+                output.append(commentLine(t, level: depth, width: width))
+                continue
+            }
             let code = CodeLexer.code(of: t, language: language)
             let leadingCloses = code.prefix { $0 == "}" || $0 == " " }.filter { $0 == "}" }.count
             let opens = code.filter { $0 == "{" }.count
@@ -597,6 +625,12 @@ enum CodeFormatter {
             hanging = opens == 0 && isBlockHeader(t)
         }
         return output
+    }
+
+    /// A line in the middle of a block comment: at the block's indentation, with the ` * ` of
+    /// a comment block lined up under the `/*`.
+    private static func commentLine(_ text: String, level: Int, width: Int) -> String {
+        String(repeating: " ", count: level * width) + (text.hasPrefix("*") ? " " : "") + text
     }
 
     // MARK: Python
@@ -650,6 +684,10 @@ enum CodeFormatter {
                 output.append("")
                 continue
             }
+            if line.isComment {
+                output.append(commentLine(t, level: depth, width: width))
+                continue
+            }
             let code = CodeLexer.code(of: t, language: language)
             let words = code.split { !($0.isLetter || $0.isNumber || $0 == "_") }.map(String.init)
             let first = words.first ?? ""
@@ -675,6 +713,7 @@ enum CodeFormatter {
         let commentColumn = 32
         return lines.map { line in
             guard !line.text.isEmpty else { return "" }
+            if line.isComment { return commentLine(line.text, level: 0, width: 0) }
             let segments = CodeLexer.segments(of: line.text, language: language)
             let comment = segments.last { $0.kind == .comment }?.text
             let code = segments.filter { $0.kind != .comment }.map(\.text).joined().trimmingCharacters(in: .whitespaces)

@@ -27,6 +27,7 @@ struct CodeSheet: View {
     @AppStorage(AppStorageKey.codeLanguage) private var defaultLanguage: CodeLanguage = .c
     @AppStorage(AppStorageKey.codeIndentWidth) private var indentWidth = 4
     @AppStorage(AppStorageKey.codeReplacesHandwriting) private var replacesHandwriting = true
+    @AppStorage(AppStorageKey.codeAutocorrect) private var autocorrect = true
 
     @State private var language: CodeLanguage = .c
     @State private var code = ""
@@ -34,6 +35,10 @@ struct CodeSheet: View {
     /// The last text this sheet produced itself. While `code` still equals it, the user hasn't
     /// edited anything and a language change may re-format it.
     @State private var generated = ""
+    /// The code as recognition (or the box) gave it, before any of your edits. What you change
+    /// from it teaches autocorrect.
+    @State private var machineOutput = ""
+    @State private var corrections: [CodeAutocorrect.Correction] = []
     @State private var isRecognizing = false
     @State private var failure: String?
     @State private var didStart = false
@@ -105,6 +110,19 @@ struct CodeSheet: View {
 
                 if isHandwriting {
                     Section {
+                        Toggle("Autocorrect", isOn: $autocorrect)
+                        if autocorrect, !corrections.isEmpty {
+                            Text(correctionSummary)
+                                .font(.system(.footnote, design: .monospaced))
+                                .foregroundStyle(.secondary)
+                        }
+                    } footer: {
+                        Text(autocorrect
+                             ? "Fixes what handwriting recognition gets wrong in code: comment markers read as 11 or 1#, spaces inside names like DMA. CTRL, and misread names like uintl6_t. Names you correct here are remembered."
+                             : "Shows exactly what was recognized, only formatted.")
+                    }
+
+                    Section {
                         Toggle("Replace Handwriting", isOn: $replacesHandwriting)
                     } footer: {
                         Text(replacesHandwriting
@@ -121,22 +139,53 @@ struct CodeSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(isHandwriting ? "Insert" : "Save") {
-                        let text = CodeFormatter.normalizeTyped(code)
-                            .replacingOccurrences(of: "\t", with: String(repeating: " ", count: max(1, indentWidth)))
-                        onSave(trimmingBlankLines(text), language, isHandwriting && replacesHandwriting)
+                        let text = trimmingBlankLines(CodeFormatter.normalizeTyped(code)
+                            .replacingOccurrences(of: "\t", with: String(repeating: " ", count: max(1, indentWidth))))
+                        if !machineOutput.isEmpty {
+                            CodeAutocorrect.learn(final: text, original: machineOutput, language: language)
+                        }
+                        onSave(text, language, isHandwriting && replacesHandwriting)
                         dismiss()
                     }
                     .disabled(isRecognizing || code.trimmed.isEmpty)
                 }
             }
-            .onChange(of: language) { _, newLanguage in
-                // Unedited recognition results follow the language; edits are never overwritten.
-                guard let lines = recognizedLines, code == generated else { return }
-                generated = CodeFormatter.format(lines, language: newLanguage, indentWidth: indentWidth)
-                code = generated
+            .onChange(of: language) { _, _ in
+                reproduceIfUnedited()
+            }
+            .onChange(of: autocorrect) { _, _ in
+                reproduceIfUnedited()
             }
             .task { await start() }
         }
+    }
+
+    /// Unedited recognition results follow the language and the autocorrect switch; edits are
+    /// never overwritten.
+    private func reproduceIfUnedited() {
+        guard let lines = recognizedLines, code == generated else { return }
+        code = produce(from: lines)
+    }
+
+    /// Autocorrects (when on) and formats recognized lines.
+    private func produce(from lines: [CodeLine]) -> String {
+        var input = lines
+        if autocorrect {
+            let result = CodeAutocorrect.correct(lines, language: language)
+            input = result.lines
+            corrections = result.corrections
+        } else {
+            corrections = []
+        }
+        generated = CodeFormatter.format(input, language: language, indentWidth: indentWidth)
+        machineOutput = generated
+        return generated
+    }
+
+    private var correctionSummary: String {
+        let shown = corrections.prefix(8).map { "\($0.original) → \($0.corrected)" }
+        let more = corrections.count > shown.count ? "\n+ \(corrections.count - shown.count) more" : ""
+        return shown.joined(separator: "\n") + more
     }
 
     private var footerText: String {
@@ -166,14 +215,14 @@ struct CodeSheet: View {
             language = block.language
             code = block.code
             generated = block.code
+            machineOutput = block.code
         case .handwriting(let ink):
             language = defaultLanguage
             isRecognizing = true
             do {
                 let lines = try await CodeRecognizer.recognize(ink, language: language)
                 recognizedLines = lines
-                generated = CodeFormatter.format(lines, language: language, indentWidth: indentWidth)
-                code = generated
+                code = produce(from: lines)
                 if lines.isEmpty { failure = "No code was recognized in the selection. You can type it instead." }
             } catch {
                 failure = "Recognition failed: \(error.localizedDescription)"

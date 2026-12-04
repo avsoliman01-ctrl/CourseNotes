@@ -33,6 +33,7 @@ enum AppStorageKey {
     static let codeLanguage = "code.language"
     static let codeIndentWidth = "code.indentWidth"
     static let codeReplacesHandwriting = "code.replacesHandwriting"
+    static let codeAutocorrect = "code.autocorrect"
 }
 
 struct SettingsView: View {
@@ -44,6 +45,8 @@ struct SettingsView: View {
     @AppStorage(AppStorageKey.codeNotesEnabled) private var codeNotesEnabled = true
     @AppStorage(AppStorageKey.codeLanguage) private var codeLanguage: CodeLanguage = .c
     @AppStorage(AppStorageKey.codeIndentWidth) private var codeIndentWidth = 4
+    @AppStorage(AppStorageKey.codeAutocorrect) private var codeAutocorrect = true
+    @State private var learnedCodeWords = CodeAutocorrect.learnedCount
     @State private var shareItem: ShareItem?
     @State private var backupError: String?
 
@@ -125,11 +128,17 @@ struct SettingsView: View {
                             Text("2 Spaces").tag(2)
                             Text("4 Spaces").tag(4)
                         }
+                        Toggle("Autocorrect Code", isOn: $codeAutocorrect)
+                        Button("Forget Learned Names (\(learnedCodeWords))", role: .destructive) {
+                            CodeAutocorrect.forgetLearned()
+                            learnedCodeWords = 0
+                        }
+                        .disabled(learnedCodeWords == 0)
                     }
                 } header: {
                     Label("Code Notes", systemImage: "curlybraces")
                 } footer: {
-                    Text("Lasso handwritten code and tap { } in the selection bar to turn it into a formatted, syntax-highlighted code box. Braces are checked against the shape of your strokes and rebuilt from your indentation, so a { read as E or a missing } is fixed. Recognition runs on your iPad. Turning this off hides the button; existing code boxes stay in your notes.")
+                    Text("Lasso handwritten code and tap { } in the selection bar to turn it into a formatted, syntax-highlighted code box. Braces are checked against the shape of your strokes and rebuilt from your indentation, so a { read as E or a missing } is fixed. Autocorrect fixes comment markers, stray spaces and misread names, and remembers names you correct. Recognition runs on your iPad. Turning Code Notes off hides the button; existing code boxes stay in your notes.")
                 }
 
                 Section("New Notes") {
