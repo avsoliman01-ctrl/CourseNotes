@@ -148,9 +148,18 @@ enum CodeRecognizer {
         let heights = rows.map(\.box.height).sorted()
         let typicalHeight = heights.isEmpty ? nil : heights[heights.count / 2]
 
-        for points in ink.strokes {
+        var braces: [(glyph: Character, bounds: CGRect)] = []
+        var paired = Set<Int>()
+        for brace in BraceClassifier.twoStrokeBraces(ink.strokes) {
+            braces.append((brace.glyph, brace.bounds))
+            paired.formUnion(brace.strokes)
+        }
+        for (index, points) in ink.strokes.enumerated() where !paired.contains(index) {
             guard let glyph = BraceClassifier.classify(points) else { continue }
-            let bounds = BraceClassifier.bounds(of: points)
+            braces.append((glyph, BraceClassifier.bounds(of: points)))
+        }
+
+        for (glyph, bounds) in braces {
             let center = CGPoint(x: bounds.midX, y: bounds.midY)
 
             let candidates = rows.indices.filter { i in
@@ -225,6 +234,60 @@ enum BraceClassifier {
         let mirrored = samples.map { CGPoint(x: box.minX + box.maxX - $0.x, y: $0.y) }
         if isLeftBrace(mirrored, in: box) { return "}" }
         return nil
+    }
+
+    /// Braces drawn in two strokes: a square bracket and a short tick at its middle pointing out,
+    /// `[` with a tick to the left for `{` and `]` with a tick to the right for `}`. Returns each
+    /// brace with the indices of its two strokes.
+    static func twoStrokeBraces(_ strokes: [[CGPoint]]) -> [(glyph: Character, bounds: CGRect, strokes: [Int])] {
+        let boxes = strokes.map { bounds(of: $0) }
+        var result: [(glyph: Character, bounds: CGRect, strokes: [Int])] = []
+        var used = Set<Int>()
+        for (i, points) in strokes.enumerated() where !used.contains(i) {
+            let box = boxes[i]
+            guard points.count >= 4, box.height >= 12, box.width >= 0.2 * box.height, box.width <= 0.85 * box.height,
+                  let side = bracketSide(points, in: box) else { continue }
+            let h = box.height
+            let tick = strokes.indices.first { j in
+                guard j != i, !used.contains(j) else { return false }
+                let t = boxes[j]
+                guard t.height <= max(3, 0.22 * h), t.width >= 0.15 * h, t.width <= 0.9 * h else { return false }
+                let middle = (t.midY - box.minY) / h
+                guard middle >= 0.3, middle <= 0.7 else { return false }
+                if side == "]" {
+                    return t.minX >= box.maxX - 0.5 * box.width && t.minX <= box.maxX + 0.15 * h
+                        && t.maxX >= box.maxX + 0.1 * h
+                }
+                return t.maxX <= box.minX + 0.5 * box.width && t.maxX >= box.minX - 0.15 * h
+                    && t.minX <= box.minX - 0.1 * h
+            }
+            guard let j = tick else { continue }
+            used.formUnion([i, j])
+            result.append((side == "]" ? "}" : "{", box.union(boxes[j]), [i, j]))
+        }
+        return result
+    }
+
+    /// `[` or `]` for a square bracket stroke: a straight spine down one side, and a flat serif
+    /// across the top or bottom reaching the other side (which a curved `(` or `)` doesn't have).
+    private static func bracketSide(_ points: [CGPoint], in box: CGRect) -> Character? {
+        let samples = resample(points, count: 32)
+        guard samples.count >= 16 else { return nil }
+        let w = max(box.width, 1)
+        let h = box.height
+        let spine = samples.filter { (0.25...0.75).contains(($0.y - box.minY) / h) }.map { ($0.x - box.minX) / w }
+        guard spine.count >= 4, let low = spine.min(), let high = spine.max(), high - low <= 0.4 else { return nil }
+        let right = low >= 0.55
+        guard right || high <= 0.45 else { return nil }
+        // A serif: points near the top or bottom edge that span most of the width and reach the
+        // side away from the spine.
+        func serif(_ band: ClosedRange<CGFloat>) -> Bool {
+            let xs = samples.filter { band.contains(($0.y - box.minY) / h) }.map { ($0.x - box.minX) / w }
+            guard let a = xs.min(), let b = xs.max(), b - a >= 0.5 else { return false }
+            return right ? a <= 0.3 : b >= 0.7
+        }
+        guard serif(0...0.18) || serif(0.78...1) else { return nil }
+        return right ? "]" : "["
     }
 
     private static func isLeftBrace(_ p: [CGPoint], in box: CGRect) -> Bool {

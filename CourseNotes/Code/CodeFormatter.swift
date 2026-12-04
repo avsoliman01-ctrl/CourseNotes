@@ -312,8 +312,32 @@ enum CodeFormatter {
             s = sub(s, "\\)\\{", ") {")
             s = sub(s, "\\b(else|do|try|finally)\\{", "$1 {")
             s = sub(s, "\\}(else|while|catch|finally)\\b", "} $1")
+            s = spaceOperators(s, language: language)
         }
         return s
+    }
+
+    /// One space around assignments, comparisons, `&&`, `||`, `|` and shifts, however recognition
+    /// spaced them: `DMA.CTRL= DMA_ENABLE_bm` → `DMA.CTRL = DMA_ENABLE_bm`, `|DMA_CH_SINGLE_bm` →
+    /// `| DMA_CH_SINGLE_bm`. `<`, `>`, `*`, `&` and `-` are left alone (templates, pointers, signs),
+    /// and Rust, whose closures are written `|x|`, isn't touched.
+    private static func spaceOperators(_ segment: String, language: CodeLanguage) -> String {
+        guard language != .rust else { return segment }
+        var s = sub(segment, "\\s*(===|!==|<<=|>>=|\\?\\?=|:=|=>|==|!=|<=|>=|[-+*/%&|^]=|=)\\s*", " $1 ")
+        s = sub(s, "\\s*(&&|\\|\\|)\\s*", " $1 ")
+        s = sub(s, "(?<![|\\s])\\s*\\|(?![|=])\\s*|(?<=\\s)\\|(?![|=])\\s*", " | ")
+        s = sub(s, "(?<![<\\s])\\s*<<(?![<=])\\s*|(?<=\\s)<<(?![<=])\\s*", " << ")
+        if language == .c || language == .javascript || language == .go {
+            s = sub(s, "(?<![>\\s])\\s*>>(?![>=])\\s*|(?<=\\s)>>(?![>=])\\s*", " >> ")
+        }
+        // `[=]` (a C++ lambda capturing everything) keeps its brackets tight.
+        s = sub(s, "([(\\[]) +", "$1")
+        s = sub(s, " +([)\\]])", "$1")
+        if [.c, .cpp, .java, .csharp].contains(language) {
+            // A cast: `(uint8_t) (value)` → `(uint8_t)(value)`; `if (ready) (…)` keeps its space.
+            s = sub(s, "(?<![A-Za-z0-9_\\])])(?<!if )(?<!while )(?<!for )(?<!switch )(\\([A-Za-z_][A-Za-z0-9_]*\\s*\\**\\)) (?=\\()", "$1")
+        }
+        return sub(s, " {2,}", " ")
     }
 
     private static func fixWord(_ word: String, language: CodeLanguage) -> String {
@@ -559,9 +583,13 @@ enum CodeFormatter {
         }
         var result: [CodeLine] = []
         var open: [OpenBlock] = []
+        // Comments are written wherever there's room, so their indentation says nothing about blocks.
+        let isCode = lines.map { line in
+            !line.isComment && !CodeLexer.code(of: line.text, language: language).trimmingCharacters(in: .whitespaces).isEmpty
+        }
         for index in lines.indices {
             var line = lines[index]
-            if line.text.isEmpty || line.isComment {
+            if !isCode[index] {
                 result.append(line)
                 continue
             }
@@ -578,7 +606,7 @@ enum CodeFormatter {
                 open.removeLast()
             }
 
-            let nextLevel = nextContent(after: index, in: lines).map { lines[$0].level }
+            let nextLevel = lines.indices.first { $0 > index && isCode[$0] }.map { lines[$0].level }
             for c in CodeLexer.code(of: line.text, language: language) {
                 if c == "{" {
                     open.append(OpenBlock(level: line.level, isIndented: (nextLevel ?? line.level) > line.level))
@@ -648,7 +676,8 @@ enum CodeFormatter {
                 unfinished = !ended && !hanging
                 openParentheses = ended ? 0 : max(0, openParentheses + statement.filter { $0 == "(" }.count
                     - statement.filter { $0 == ")" }.count)
-                endsWithOperator = !ended && ["|", "&", "+", "-", "*", "/", "=", "?", ",", "<", ">", "^", "%"].contains(String(last))
+                // Not `<` or `>`: `template <class T>` and `#include <io.h>` end lines too.
+                endsWithOperator = !ended && ["|", "&", "+", "-", "*", "/", "=", "?", ",", "^", "%"].contains(String(last))
                     && !statement.hasSuffix("++") && !statement.hasSuffix("--") && (last != "," || openParentheses > 0)
             }
         }
