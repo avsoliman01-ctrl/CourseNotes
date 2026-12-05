@@ -9,6 +9,9 @@
 //
 // Each case selects the strokes of a sample drawing whose bounds are centred in `rect` (page
 // coordinates, as if lassoed) and prepares them exactly like LassoSelection.codeInk(scale:).
+//
+// With a GEMINI_API_KEY in the environment it also asks Gemini (CodeGemini, as the code sheet
+// does) in both modes, and scores its answers the same way. GEMINI_MODEL picks the model.
 
 import AppKit
 import Foundation
@@ -146,6 +149,17 @@ func percent(_ value: Double) -> String { String(format: "%.1f%%", value * 100) 
 
 func fence(_ text: String) -> String { "```text\n" + text + "\n```" }
 
+/// Lines of `expected` that `actual` doesn't have, each with the closest line it does have.
+func differences(_ actual: String, expected: String) -> String {
+    let actualLines = normalized(actual)
+    var result: [String] = []
+    for wanted in normalized(expected) where !actualLines.contains(wanted) {
+        let closest = actualLines.min { levenshtein(Array($0), Array(wanted)) < levenshtein(Array($1), Array(wanted)) } ?? ""
+        result.append("got   \(closest)\nwant  \(wanted)\n")
+    }
+    return result.isEmpty ? "(none)" : result.joined(separator: "\n")
+}
+
 // MARK: Run
 
 let arguments = CommandLine.arguments
@@ -157,7 +171,13 @@ let casesURL = URL(fileURLWithPath: arguments[1])
 let baseURL = casesURL.deletingLastPathComponent()
 let cases = try JSONDecoder().decode([TestCase].self, from: Data(contentsOf: casesURL))
 
+let geminiKey = ProcessInfo.processInfo.environment["GEMINI_API_KEY"] ?? ""
+let geminiModel = ProcessInfo.processInfo.environment["GEMINI_MODEL"].flatMap { $0.isEmpty ? nil : $0 } ?? CodeGemini.defaultModel
+
 print("# Handwritten code recognition\n")
+print(geminiKey.isEmpty
+      ? "Gemini: not run (add a `GEMINI_API_KEY` repository secret to compare it).\n"
+      : "Gemini: \(geminiModel), both modes.\n")
 var summary: [String] = []
 for test in cases {
     guard let language = CodeLanguage(rawValue: test.language) else {
@@ -212,14 +232,7 @@ for test in cases {
     print(fence(test.expected))
 
     print("\n### Lines that differ (with autocorrect / written)\n")
-    let actualLines = normalized(final)
-    let expectedLines = normalized(test.expected)
-    var differences: [String] = []
-    for wanted in expectedLines where !actualLines.contains(wanted) {
-        let closest = actualLines.min { levenshtein(Array($0), Array(wanted)) < levenshtein(Array($1), Array(wanted)) } ?? ""
-        differences.append("got   \(closest)\nwant  \(wanted)\n")
-    }
-    print(fence(differences.isEmpty ? "(none)" : differences.joined(separator: "\n")))
+    print(fence(differences(final, expected: test.expected)))
 
     let before = score(plain, expected: test.expected)
     let after = score(final, expected: test.expected)
@@ -227,6 +240,29 @@ for test in cases {
         + "exact lines \(before.exact)/\(before.total) → \(after.exact)/\(after.total), \(String(format: "%.1f", elapsed)) s"
     summary.append(line)
     print("\n**\(line)**\n")
+
+    guard !geminiKey.isEmpty else { continue }
+    for mode in CodeGemini.Mode.allCases {
+        print("### Gemini, \(mode.title)\n")
+        let asked = Date()
+        do {
+            let answer = try await CodeGemini.read(image: ink.cgImage, onDevice: final, language: language, mode: mode,
+                                                   model: geminiModel, apiKey: geminiKey, indentWidth: 4)
+            let seconds = Date().timeIntervalSince(asked)
+            print(fence(answer))
+            print("\nLines that differ (Gemini / written):\n")
+            print(fence(differences(answer, expected: test.expected)))
+            let result = score(answer, expected: test.expected)
+            let geminiLine = "\(test.name), Gemini \(mode.title): character errors \(percent(result.cer)), "
+                + "exact lines \(result.exact)/\(result.total), \(String(format: "%.1f", seconds)) s"
+            summary.append(geminiLine)
+            print("\n**\(geminiLine)**\n")
+        } catch {
+            let geminiLine = "\(test.name), Gemini \(mode.title): failed: \(error.localizedDescription)"
+            summary.append(geminiLine)
+            print("\(geminiLine)\n")
+        }
+    }
 }
 
 print("## Summary\n")

@@ -28,10 +28,22 @@ struct CodeSheet: View {
     @AppStorage(AppStorageKey.codeIndentWidth) private var indentWidth = 4
     @AppStorage(AppStorageKey.codeReplacesHandwriting) private var replacesHandwriting = true
     @AppStorage(AppStorageKey.codeAutocorrect) private var autocorrect = true
+    @AppStorage(AppStorageKey.codeGeminiEnabled) private var geminiEnabled = false
+    @AppStorage(AppStorageKey.codeGeminiModel) private var geminiModel = CodeGemini.defaultModel
+    @AppStorage(AppStorageKey.codeGeminiMode) private var geminiMode: CodeGemini.Mode = .asWritten
 
     @State private var language: CodeLanguage = .c
     @State private var code = ""
     @State private var recognizedLines: [CodeLine]?
+    /// The on-device result (recognition, autocorrect, formatting) for the current settings.
+    @State private var onDeviceCode = ""
+    /// Gemini's reading of the handwriting, once it has answered.
+    @State private var geminiCode: String?
+    @State private var geminiKey: String?
+    @State private var useGemini = true
+    @State private var isAskingGemini = false
+    @State private var geminiFailure: String?
+    @State private var geminiTask: Task<Void, Never>?
     /// The last text this sheet produced itself. While `code` still equals it, the user hasn't
     /// edited anything and a language change may re-format it.
     @State private var generated = ""
@@ -66,6 +78,38 @@ struct CodeSheet: View {
                         ForEach(CodeLanguage.allCases) { language in
                             Text(language.displayName).tag(language)
                         }
+                    }
+                }
+
+                if isHandwriting, geminiReady {
+                    Section {
+                        Toggle("Read with Gemini", isOn: $useGemini)
+                        if useGemini {
+                            Picker("Gemini Reads", selection: $geminiMode) {
+                                ForEach(CodeGemini.Mode.allCases) { mode in
+                                    Text(mode.title).tag(mode)
+                                }
+                            }
+                            .pickerStyle(.segmented)
+                            if isAskingGemini {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                    Text("Asking \(geminiModelName)…")
+                                        .foregroundStyle(.secondary)
+                                }
+                            } else if let geminiFailure {
+                                Text(geminiFailure)
+                                    .font(.footnote)
+                                    .foregroundStyle(.red)
+                                Button("Try Again") { askGemini() }
+                            } else if let geminiCode, code != geminiCode {
+                                Button("Use Gemini's Code") { show(geminiCode) }
+                            }
+                        }
+                    } header: {
+                        Text("Gemini")
+                    } footer: {
+                        Text(geminiFooter)
                     }
                 }
 
@@ -118,7 +162,7 @@ struct CodeSheet: View {
                         }
                     } footer: {
                         Text(autocorrect
-                             ? "Fixes what handwriting recognition gets wrong in code: comment markers read as 11 or 1#, spaces inside names like DMA. CTRL, and misread names like uintl6_t. Names you correct here are remembered."
+                             ? "Fixes what on-device recognition gets wrong in code: comment markers read as 11 or 1#, spaces inside names like DMA. CTRL, and misread names like uintl6_t. Names you correct here, or accept from Gemini, are remembered."
                              : "Shows exactly what was recognized, only formatted.")
                     }
 
@@ -151,24 +195,49 @@ struct CodeSheet: View {
                 }
             }
             .onChange(of: language) { _, _ in
+                // Gemini read it as the old language: ask again.
+                let askAgain = geminiCode != nil || isAskingGemini
+                geminiCode = nil
                 reproduceIfUnedited()
+                if askAgain { askGemini() }
             }
             .onChange(of: autocorrect) { _, _ in
                 reproduceIfUnedited()
             }
+            .onChange(of: useGemini) { _, on in
+                if on, geminiCode == nil, !isAskingGemini { askGemini() }
+                reproduceIfUnedited()
+            }
+            .onChange(of: geminiMode) { _, _ in
+                askGemini()
+            }
             .task { await start() }
+            .onDisappear { geminiTask?.cancel() }
         }
     }
 
-    /// Unedited recognition results follow the language and the autocorrect switch; edits are
-    /// never overwritten.
+    /// Unedited results follow the language, the autocorrect switch and the Gemini switch; edits
+    /// are never overwritten.
     private func reproduceIfUnedited() {
         guard let lines = recognizedLines, code == generated else { return }
-        code = produce(from: lines)
+        produce(from: lines)
+        show(currentResult)
     }
 
-    /// Autocorrects (when on) and formats recognized lines.
-    private func produce(from lines: [CodeLine]) -> String {
+    /// Gemini's code while it's switched on and has answered, else the on-device result.
+    private var currentResult: String {
+        (useGemini && geminiReady ? geminiCode : nil) ?? onDeviceCode
+    }
+
+    /// Puts text the sheet produced (not the user) in the editor.
+    private func show(_ text: String) {
+        code = text
+        generated = text
+    }
+
+    /// Autocorrects (when on) and formats recognized lines into `onDeviceCode`. What you change
+    /// from this on-device result is what teaches autocorrect, also when you accept Gemini's code.
+    private func produce(from lines: [CodeLine]) {
         var input = lines
         if autocorrect {
             let result = CodeAutocorrect.correct(lines, language: language)
@@ -177,9 +246,50 @@ struct CodeSheet: View {
         } else {
             corrections = []
         }
-        generated = CodeFormatter.format(input, language: language, indentWidth: indentWidth)
-        machineOutput = generated
-        return generated
+        onDeviceCode = CodeFormatter.format(input, language: language, indentWidth: indentWidth)
+        machineOutput = onDeviceCode
+    }
+
+    private var geminiReady: Bool { geminiEnabled && geminiKey != nil }
+
+    private var geminiModelName: String {
+        CodeGemini.models.first { $0.id == geminiModel }?.name ?? geminiModel
+    }
+
+    private var geminiFooter: String {
+        let mode = geminiMode == .asWritten
+            ? "As Written keeps your own spelling and mistakes."
+            : "Fix Mistakes writes the code you meant: misspelled names, comments and missing semicolons are corrected."
+        return "Gemini reads the selected handwriting from its image, with the on-device result as a hint. \(mode) The selection is sent to Google; on the free tier Google may use it to improve its products."
+    }
+
+    /// Sends the handwriting and the on-device result to Gemini. Its answer replaces the code
+    /// unless you've edited it meanwhile; then **Use Gemini's Code** switches to it.
+    private func askGemini() {
+        guard isHandwriting, geminiReady, useGemini, let key = geminiKey,
+              case .handwriting(let ink) = request.source, recognizedLines != nil else { return }
+        geminiTask?.cancel()
+        geminiFailure = nil
+        isAskingGemini = true
+        let hint = onDeviceCode
+        let codeLanguage = self.language
+        let mode = geminiMode
+        let model = geminiModel
+        let width = indentWidth
+        geminiTask = Task { @MainActor in
+            do {
+                let result = try await CodeGemini.read(image: ink.cgImage, onDevice: hint, language: codeLanguage, mode: mode,
+                                                       model: model, apiKey: key, indentWidth: width)
+                guard !Task.isCancelled else { return }
+                let unedited = code == generated
+                geminiCode = result
+                if unedited, useGemini { show(result) }
+            } catch {
+                guard !Task.isCancelled else { return }
+                geminiFailure = error.localizedDescription
+            }
+            isAskingGemini = false
+        }
     }
 
     private var correctionSummary: String {
@@ -218,16 +328,21 @@ struct CodeSheet: View {
             machineOutput = block.code
         case .handwriting(let ink):
             language = defaultLanguage
+            geminiKey = GeminiKey.load()
             isRecognizing = true
+            var recognized = false
             do {
                 let lines = try await CodeRecognizer.recognize(ink, language: language)
                 recognizedLines = lines
-                code = produce(from: lines)
-                if lines.isEmpty { failure = "No code was recognized in the selection. You can type it instead." }
+                produce(from: lines)
+                show(onDeviceCode)
+                recognized = true
+                if lines.isEmpty, !geminiReady { failure = "No code was recognized in the selection. You can type it instead." }
             } catch {
                 failure = "Recognition failed: \(error.localizedDescription)"
             }
             isRecognizing = false
+            if recognized { askGemini() }
         }
     }
 }

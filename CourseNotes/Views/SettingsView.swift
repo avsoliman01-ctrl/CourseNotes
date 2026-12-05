@@ -34,6 +34,9 @@ enum AppStorageKey {
     static let codeIndentWidth = "code.indentWidth"
     static let codeReplacesHandwriting = "code.replacesHandwriting"
     static let codeAutocorrect = "code.autocorrect"
+    static let codeGeminiEnabled = "code.gemini.enabled"
+    static let codeGeminiModel = "code.gemini.model"
+    static let codeGeminiMode = "code.gemini.mode"
 }
 
 struct SettingsView: View {
@@ -46,6 +49,7 @@ struct SettingsView: View {
     @AppStorage(AppStorageKey.codeLanguage) private var codeLanguage: CodeLanguage = .c
     @AppStorage(AppStorageKey.codeIndentWidth) private var codeIndentWidth = 4
     @AppStorage(AppStorageKey.codeAutocorrect) private var codeAutocorrect = true
+    @AppStorage(AppStorageKey.codeGeminiEnabled) private var geminiEnabled = false
     @State private var learnedCodeWords = CodeAutocorrect.learnedCount
     @State private var shareItem: ShareItem?
     @State private var backupError: String?
@@ -134,11 +138,16 @@ struct SettingsView: View {
                             learnedCodeWords = 0
                         }
                         .disabled(learnedCodeWords == 0)
+                        NavigationLink {
+                            GeminiSettingsView()
+                        } label: {
+                            LabeledContent("Gemini", value: geminiStatus)
+                        }
                     }
                 } header: {
                     Label("Code Notes", systemImage: "curlybraces")
                 } footer: {
-                    Text("Lasso handwritten code and tap { } in the selection bar to turn it into a formatted, syntax-highlighted code box. Braces are checked against the shape of your strokes and rebuilt from your indentation, so a { read as E or a missing } is fixed. Autocorrect fixes comment markers, stray spaces and misread names, and remembers names you correct. Recognition runs on your iPad. Turning Code Notes off hides the button; existing code boxes stay in your notes.")
+                    Text("Lasso handwritten code and tap { } in the selection bar to turn it into a formatted, syntax-highlighted code box. Braces are checked against the shape of your strokes and rebuilt from your indentation, so a { read as E or a missing } is fixed. Autocorrect fixes comment markers, stray spaces and misread names, and remembers names you correct. Recognition runs on your iPad; with Gemini turned on, the selection is also read by Google's Gemini. Turning Code Notes off hides the button; existing code boxes stay in your notes.")
                 }
 
                 Section("New Notes") {
@@ -185,6 +194,11 @@ struct SettingsView: View {
         }
     }
 
+    private var geminiStatus: String {
+        guard geminiEnabled else { return "Off" }
+        return GeminiKey.load() == nil ? "No Key" : "On"
+    }
+
     private var appVersion: String {
         let info = Bundle.main.infoDictionary
         let version = info?["CFBundleShortVersionString"] as? String ?? "1.0"
@@ -197,6 +211,101 @@ struct SettingsView: View {
             shareItem = ShareItem(url: try data.makeBackupArchive())
         } catch {
             backupError = error.localizedDescription
+        }
+    }
+}
+
+/// Settings › Code Notes › Gemini: your API key, the model, and how faithfully Gemini reads.
+struct GeminiSettingsView: View {
+    @AppStorage(AppStorageKey.codeGeminiEnabled) private var enabled = false
+    @AppStorage(AppStorageKey.codeGeminiModel) private var model = CodeGemini.defaultModel
+    @AppStorage(AppStorageKey.codeGeminiMode) private var mode: CodeGemini.Mode = .asWritten
+    @State private var key = GeminiKey.load() ?? ""
+    @State private var hasSavedKey = GeminiKey.load() != nil
+    @State private var checkMessage: String?
+    @State private var isChecking = false
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle("Read Code with Gemini", isOn: $enabled)
+            } footer: {
+                Text("When you turn lassoed handwriting into code, Google's Gemini also reads it. It sees the strokes and the rest of your code, so it can tell what a misread name was. The on-device result shows first and is replaced when Gemini answers; offline, the on-device result stays.")
+            }
+
+            Section {
+                SecureField("Paste your API key", text: $key)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .onChange(of: key) { _, newValue in
+                        GeminiKey.save(newValue)
+                        hasSavedKey = GeminiKey.load() != nil
+                        checkMessage = nil
+                    }
+                Button {
+                    checkKey()
+                } label: {
+                    HStack {
+                        Text("Check Key")
+                        if isChecking {
+                            Spacer()
+                            ProgressView()
+                        }
+                    }
+                }
+                .disabled(!hasSavedKey || isChecking)
+                Link("Get a Free Key from Google AI Studio", destination: CodeGemini.keyPageURL)
+                if hasSavedKey {
+                    Button("Remove Key", role: .destructive) {
+                        key = ""
+                        GeminiKey.delete()
+                        hasSavedKey = false
+                    }
+                }
+            } header: {
+                Text("API Key")
+            } footer: {
+                Text(checkMessage ?? "In Google AI Studio choose Create API Key, then paste the key here. The free tier needs no billing account. The key stays in this iPad's Keychain and isn't part of library backups.")
+            }
+
+            Section {
+                Picker("Model", selection: $model) {
+                    ForEach(CodeGemini.models) { model in
+                        Text(model.name).tag(model.id)
+                    }
+                }
+                Picker("Gemini Reads", selection: $mode) {
+                    ForEach(CodeGemini.Mode.allCases) { mode in
+                        Text(mode.title).tag(mode)
+                    }
+                }
+            } footer: {
+                Text("Gemini 4 Hydrogen reads best. Flash-Lite answers fastest and allows the most free requests a day. As Written keeps your own spelling and mistakes; Fix Mistakes writes the code you meant, correcting misspelled names, comments and missing semicolons. You can also switch this in the code sheet.")
+            }
+
+            Section {
+            } footer: {
+                Text("Only the selected handwriting (as an image) and its on-device reading are sent, nothing else from your notes. On the free tier Google may use what you send to improve its products, and people may review it, so don't use Gemini for anything private.")
+            }
+        }
+        .navigationTitle("Gemini")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func checkKey() {
+        isChecking = true
+        checkMessage = nil
+        let apiKey = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let modelID = model
+        Task { @MainActor in
+            do {
+                try await CodeGemini.check(apiKey: apiKey, model: modelID)
+                let name = CodeGemini.models.first { $0.id == modelID }?.name ?? modelID
+                checkMessage = "The key works with \(name)."
+            } catch {
+                checkMessage = error.localizedDescription
+            }
+            isChecking = false
         }
     }
 }

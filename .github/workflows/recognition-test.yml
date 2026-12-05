@@ -28,7 +28,13 @@ jobs:
             CourseNotes/Code/CodeFormatter.swift \
             CourseNotes/Code/CodeAutocorrect.swift \
             CourseNotes/Code/CodeRecognizer.swift \
+            CourseNotes/Code/CodeGemini.swift \
             Tools/RecognitionTest/main.swift
 
+      # Gemini is compared too when the repository has a GEMINI_API_KEY secret (Settings › Secrets
+      # and variables › Actions); a GEMINI_MODEL repository variable picks the model.
       - name: Recognize the samples
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
         run: ./recognition-test Tools/RecognitionTest/cases.json | tee -a "$GITHUB_STEP_SUMMARY"

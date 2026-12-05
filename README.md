@@ -33,7 +33,8 @@ hover, barrel roll and Pencil haptics.
   AVR and ARM assembly, VHDL, Verilog, SystemVerilog and plain text. Braces are checked against
   the shape of your strokes, so a `{` read as `E` or a dropped `}` is fixed. **Code autocorrect**
   fixes comment markers read as `11` or `1#`, stray spaces (`DMA. CTRL`, `uint16 _t`) and misread
-  names (`uintl6_t`), and learns the names you correct.
+  names (`uintl6_t`), and learns the names you correct. Optionally, **Gemini** (Google's AI, free
+  tier with your own key) reads the selection too and works out what misread names were.
 - **Storage**: `PKDrawing` binary data plus JSON metadata on disk. The library is visible in the
   Files app, and you can export a one-tap backup zip. Notes export as multi-page PDFs.
 
@@ -75,6 +76,7 @@ note_app/
     │   ├── CodeRecognizer.swift        Vision text recognition + stroke-shape brace detection
     │   ├── CodeFormatter.swift         Lookalike fixes, brace repair, indentation per language
     │   ├── CodeAutocorrect.swift       Comment markers, spacing, misread names, learning from edits
+    │   ├── CodeGemini.swift            Optional Gemini API reading of the selection; key in Keychain
     │   ├── CodeLibraryWords.swift      Library functions, AVR/XMEGA registers, common names
     │   └── CodeBlock.swift             Code box model, syntax highlighting, shared renderer
     ├── Views/
@@ -291,6 +293,7 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
 | Handwriting to code | Write code on the page, indenting blocks the way you would on a keyboard. Lasso it and tap **{ }** in the selection bar. Pick the language, check the text (it stays editable), then **Insert**. With **Replace Handwriting** on, the code box takes the handwriting's place; Undo brings the ink back. |
 | Work with a code box | Tap it with a finger (or the pencil while the lasso is active) to select it, then drag it to move it. The bar at the bottom changes the language, edits, copies or deletes it. Writing over a box annotates it. |
 | Turn Code Notes on or off | **Settings › Code Notes**, which also sets the default language, 2- or 4-space indentation and **Autocorrect Code**. Turning Code Notes off only hides the **{ }** button. |
+| Read code with Gemini | Get a free API key in [Google AI Studio](https://aistudio.google.com/apikey) (**Create API key**; no billing account needed), then in **Settings › Code Notes › Gemini** turn on **Read Code with Gemini**, paste the key and tap **Check Key**. From then on the code sheet shows the on-device result first and Gemini's reading when it answers, usually a few seconds later. **As Written** / **Fix Mistakes** in the sheet chooses whether Gemini keeps your own spelling or writes the code you meant; **Use Gemini's Code** brings its answer back after you've edited. |
 
 ### Notes on the drawing-assistance features
 
@@ -379,7 +382,19 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
   - *Learning*: when you **Insert** or **Save**, names you typed that recognition didn't produce
     become known words, and a word you fixed to a similar-looking one is fixed that way next time.
     Renames (`x` → `count`) aren't learned. **Settings › Code Notes › Forget Learned Names** clears
-    this; it's stored on the iPad, per language.
+    this; it's stored on the iPad, per language. Gemini's corrections that you insert are learned the
+    same way, so on-device recognition gets them right next time too.
+- **Gemini (optional).** Apple's Vision reads one character at a time and can't know that `TUO`
+  between `EVSYS_MUX_` and `_OVF_gc` was the timer `TCC0`; Gemini sees the image and the whole code.
+  When it's on, the sheet sends Gemini the selection as a PNG (at most 2048 px on its longer side)
+  together with the on-device result as a hint, through the Gemini API's `generateContent` call with
+  your key. Nothing else from your notes is sent, and without a connection or a key the on-device
+  result is used as before. The models offered are the free-tier ones that read images: Gemini 4
+  Hydrogen (default, most accurate), Gemini 3.8 Flash and Gemini 3.5 Flash-Lite (fastest, most free
+  requests a day). Free-tier limits are set per Google project; if you hit one, the sheet says so and
+  keeps the on-device result. **On the free tier Google may use what you send to improve its
+  products, and people may review it**, so leave Gemini off for anything private. The key is kept in
+  the iPad's Keychain, not in the library folder or its backups.
 - **Code boxes are stored next to the ink** in `Drawings/<note-id>.code.json`, so notes without code
   are unchanged and older versions of the app simply ignore the boxes. They appear in thumbnails and
   as real (selectable) text in exported PDFs.
@@ -390,7 +405,9 @@ produces an **unsigned** `.ipa`, which AltStore or SideStore re-sign with your o
   **Recognition test** workflow runs it on a GitHub-hosted Mac whenever `CourseNotes/Code` or the
   tool changes. Its summary page lists Vision's candidates for every line, the code without and
   with autocorrect, what autocorrect changed, and the character error rate against what was
-  written.
+  written. If the repository has a `GEMINI_API_KEY` secret (**Settings › Secrets and variables ›
+  Actions**), it also asks Gemini in both modes and scores its answers the same way; a
+  `GEMINI_MODEL` variable picks the model.
 
 ## Data and backups
 
